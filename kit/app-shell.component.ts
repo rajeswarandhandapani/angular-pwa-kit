@@ -1,4 +1,4 @@
-// Reusable PWA app shell with sticky header, router navigation tabs, cloud auth controls, timer bar, toast, and confirm modal.
+// Reusable PWA app shell with sticky header, router navigation tabs, auth controls, timer bar, toast, and confirm modal.
 
 import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive } from '@angular/router';
@@ -56,20 +56,20 @@ export interface KitNavItem {
         @if (sync.configured()) {
           <div class="flex items-center gap-1.5 sm:gap-2 ml-auto order-2 sm:order-3 min-w-0">
             @if (sync.signedIn()) {
-              <button
-                type="button"
-                class="btn btn-ghost btn-xs px-1.5 min-h-8 gap-1.5 font-normal"
-                data-testid="nav-sync-status"
-                [attr.title]="syncTooltip()"
-                [attr.aria-label]="'Sync status: ' + syncLabel()"
-                [disabled]="sync.status() === 'syncing'"
-                (click)="onSyncStatusClick()"
-              >
-                <span class="w-2 h-2 rounded-full flex-none" [class]="syncDotClass()"></span>
-                <span class="hidden sm:inline text-xs opacity-75">{{ syncLabel() }}</span>
-              </button>
+              @if (sync.status() === 'offline' || sync.status() === 'error' || sync.status() === 'locked') {
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-xs px-1.5 min-h-8 gap-1 font-normal"
+                  data-testid="nav-sync-status"
+                  [attr.title]="statusTooltip()"
+                  (click)="onStatusClick()"
+                >
+                  <span class="w-2 h-2 rounded-full flex-none" [class]="statusDotClass()"></span>
+                  <span class="text-xs">{{ statusLabel() }}</span>
+                </button>
+              }
               <span
-                class="text-xs sm:text-sm font-medium opacity-85 truncate max-w-[140px] sm:max-w-none"
+                class="text-xs sm:text-sm font-medium opacity-85 truncate max-w-[155px] sm:max-w-none"
                 data-testid="nav-greeting"
               >
                 {{ sync.greeting() }}
@@ -90,7 +90,7 @@ export interface KitNavItem {
                 data-testid="nav-login-btn"
                 (click)="onLoginClick()"
               >
-                Login
+                Sign in
               </button>
             }
           </div>
@@ -102,7 +102,7 @@ export interface KitNavItem {
         <section class="max-w-md w-full mx-auto pt-4 flex flex-col gap-3" data-testid="auth-gate">
           <div class="text-center flex flex-col gap-1">
             <h1 class="text-2xl font-bold tracking-tight m-0">{{ brand() }}</h1>
-            <p class="text-sm opacity-75 m-0">Sign in to view and sync your data across devices.</p>
+            <p class="text-sm opacity-75 m-0">Sign in to continue.</p>
           </div>
           <kit-cloud-sync-card />
         </section>
@@ -127,9 +127,7 @@ export class AppShellComponent {
 
   readonly loggingOut = signal(false);
 
-  syncLabel(): string {
-    if (this.sync.status() === 'syncing') return 'Syncing';
-    if (this.sync.hasPending()) return 'Saving';
+  statusLabel(): string {
     switch (this.sync.status()) {
       case 'offline':
         return 'Offline';
@@ -138,29 +136,22 @@ export class AppShellComponent {
       case 'locked':
         return 'Locked';
       default:
-        return 'Synced';
+        return '';
     }
   }
 
-  syncDotClass(): string {
-    if (this.sync.status() === 'syncing') return 'bg-info animate-pulse';
-    if (this.sync.hasPending() || this.sync.status() === 'offline') return 'bg-warning';
-    if (this.sync.status() === 'error' || this.sync.status() === 'locked') return 'bg-error';
-    return 'bg-success';
+  statusDotClass(): string {
+    if (this.sync.status() === 'offline') return 'bg-warning';
+    return 'bg-error';
   }
 
-  syncTooltip(): string {
-    if (this.sync.status() === 'locked') return 'Encrypted sync locked — unlock on Data page';
-    if (this.sync.status() === 'error') {
-      return `${this.sync.lastError() || 'Sync failed'} — click to retry`;
-    }
-    if (this.sync.status() === 'offline') return 'Offline — changes saved locally';
-    if (this.sync.hasPending()) return 'Saving pending changes…';
-    if (this.sync.status() === 'syncing') return 'Syncing with cloud…';
-    return 'Synced with cloud — click to sync now';
+  statusTooltip(): string {
+    if (this.sync.status() === 'locked') return 'Account locked — enter passphrase';
+    if (this.sync.status() === 'error') return `${this.sync.lastError() || 'Connection issue'} — click to retry`;
+    return 'Offline — changes saved locally';
   }
 
-  onSyncStatusClick(): void {
+  onStatusClick(): void {
     if (this.sync.status() === 'locked') {
       void this.router.navigateByUrl('/data');
       return;
@@ -184,7 +175,7 @@ export class AppShellComponent {
     if (typeof navigator !== 'undefined' && !navigator.onLine && this.sync.hasUnsyncedChanges()) {
       const ok = await this.confirmDlg.confirm(
         'Sign out while offline?',
-        'You have unsynced changes. Signing out will erase local data on this device.',
+        'You have unsaved offline changes. Signing out will clear local data on this device.',
         'Sign out',
       );
       if (!ok) return;
@@ -193,7 +184,7 @@ export class AppShellComponent {
     try {
       await this.sync.signOut({ eraseLocal: true });
       void this.router.navigateByUrl('/');
-      this.toast.show('Signed out and cleared local copy.');
+      this.toast.show('Signed out.');
     } finally {
       this.loggingOut.set(false);
     }

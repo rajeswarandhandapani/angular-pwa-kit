@@ -1,4 +1,4 @@
-// Drop-in DaisyUI Cloud Sync card powered by CloudSyncService.
+// Drop-in DaisyUI Sign-in & Account card powered by CloudSyncService.
 
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { CloudSyncService } from './cloud-sync.service';
@@ -12,17 +12,8 @@ import { ToastService } from './toast.service';
   template: `
     <section class="card bg-base-100 border border-base-300 shadow-xs">
       <div class="card-body p-4 gap-3">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-base font-bold m-0">Cloud Sync</h2>
-          @if (sync.signedIn()) {
-            <span class="badge badge-sm" [class]="statusBadgeClass()">{{ statusLabel() }}</span>
-          }
-        </div>
-
         @if (!sync.signedIn()) {
-          <p class="text-xs opacity-75 m-0">
-            Sign in once with your fixed sync account to back up this app and sync across devices.
-          </p>
+          <h2 class="text-base font-bold m-0">Sign in</h2>
 
           <form class="flex flex-col gap-2.5" (submit)="onSignIn($event)">
             <label class="flex flex-col gap-1">
@@ -52,29 +43,17 @@ import { ToastService } from './toast.service';
 
             @if (sync.requireEncryption()) {
               <label class="flex flex-col gap-1">
-                <span class="text-xs opacity-75">Encryption passphrase</span>
+                <span class="text-xs opacity-75">Passphrase</span>
                 <input
                   type="password"
                   class="input input-bordered w-full min-h-11"
                   autocomplete="off"
-                  placeholder="Encrypts data in browser before upload"
+                  placeholder="Enter your encryption passphrase"
                   [value]="passphraseInput()"
                   (input)="passphraseInput.set(readInput($event))"
                 />
               </label>
             }
-
-            <details class="text-xs">
-              <summary class="cursor-pointer opacity-75 select-none py-1">Sync server URL</summary>
-              <label class="flex flex-col gap-1 mt-1.5">
-                <input
-                  type="url"
-                  class="input input-bordered input-sm w-full"
-                  [value]="apiUrlInput()"
-                  (input)="apiUrlInput.set(readInput($event))"
-                />
-              </label>
-            </details>
 
             @if (sync.lastError(); as err) {
               <p class="text-xs text-error m-0" role="alert">{{ err }}</p>
@@ -82,18 +61,19 @@ import { ToastService } from './toast.service';
 
             <div class="pt-1">
               <button type="submit" class="btn btn-primary min-h-11" [disabled]="busy()">
-                {{ busy() ? 'Signing in…' : 'Sign in & Sync' }}
+                {{ busy() ? 'Signing in…' : 'Sign in' }}
               </button>
             </div>
           </form>
         } @else if (sync.status() === 'locked') {
+          <h2 class="text-base font-bold m-0">Unlock</h2>
           <p class="text-sm m-0">
-            Signed in as <strong>{{ sync.userId() }}</strong>. Enter your encryption passphrase to unlock sync on this device.
+            Signed in as <strong>{{ sync.userId() }}</strong>. Enter your passphrase to continue.
           </p>
 
           <form class="flex flex-col gap-2.5" (submit)="onUnlock($event)">
             <label class="flex flex-col gap-1">
-              <span class="text-xs opacity-75">Encryption passphrase</span>
+              <span class="text-xs opacity-75">Passphrase</span>
               <input
                 type="password"
                 class="input input-bordered w-full min-h-11"
@@ -109,7 +89,7 @@ import { ToastService } from './toast.service';
 
             <div class="flex flex-wrap gap-2">
               <button type="submit" class="btn btn-primary min-h-11" [disabled]="busy()">
-                {{ busy() ? 'Unlocking…' : 'Unlock & Sync' }}
+                {{ busy() ? 'Unlocking…' : 'Unlock' }}
               </button>
               <button type="button" class="btn btn-outline min-h-11" [disabled]="busy()" (click)="onSignOut()">
                 Sign out
@@ -117,17 +97,22 @@ import { ToastService } from './toast.service';
             </div>
           </form>
         } @else {
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-base font-bold m-0">Account</h2>
+            @if (sync.status() === 'offline') {
+              <span class="badge badge-sm badge-warning">Offline</span>
+            } @else if (sync.status() === 'error') {
+              <span class="badge badge-sm badge-error">Error</span>
+            }
+          </div>
+
           <div class="flex flex-col gap-1 text-sm">
             <p class="m-0">
               Signed in as <strong>{{ sync.userId() }}</strong>
             </p>
-            <p class="text-xs opacity-75 m-0">
-              @if (formattedLastSync(); as ts) {
-                Last synced: {{ ts }}
-              } @else {
-                Not synced yet.
-              }
-            </p>
+            @if (formattedLastSync(); as ts) {
+              <p class="text-xs opacity-75 m-0">Last updated: {{ ts }}</p>
+            }
           </div>
 
           @if (sync.lastError(); as err) {
@@ -139,17 +124,9 @@ import { ToastService } from './toast.service';
               type="button"
               class="btn btn-primary btn-sm min-h-10"
               [disabled]="busy() || sync.status() === 'syncing'"
-              (click)="onSyncNow(false)"
+              (click)="onRefresh()"
             >
-              {{ sync.status() === 'syncing' ? 'Syncing…' : 'Sync now' }}
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline btn-sm min-h-10"
-              [disabled]="busy() || sync.status() === 'syncing'"
-              (click)="onSyncNow(true)"
-            >
-              Full resync
+              {{ sync.status() === 'syncing' ? 'Refreshing…' : 'Refresh' }}
             </button>
             <button
               type="button"
@@ -165,7 +142,7 @@ import { ToastService } from './toast.service';
               [disabled]="busy()"
               (click)="onDeleteCloudCopy()"
             >
-              Delete cloud copy
+              Delete cloud data
             </button>
           </div>
         }
@@ -182,40 +159,6 @@ export class CloudSyncCardComponent {
   readonly userIdInput = signal('');
   readonly passwordInput = signal('');
   readonly passphraseInput = signal('');
-  readonly apiUrlInput = signal(this.sync.apiUrl());
-
-  readonly statusLabel = computed(() => {
-    switch (this.sync.status()) {
-      case 'syncing':
-        return 'Syncing';
-      case 'synced':
-        return 'Synced';
-      case 'offline':
-        return 'Offline';
-      case 'error':
-        return 'Error';
-      case 'locked':
-        return 'Locked';
-      default:
-        return 'Ready';
-    }
-  });
-
-  readonly statusBadgeClass = computed(() => {
-    switch (this.sync.status()) {
-      case 'syncing':
-        return 'badge-info';
-      case 'synced':
-        return 'badge-success';
-      case 'offline':
-        return 'badge-warning';
-      case 'error':
-      case 'locked':
-        return 'badge-error';
-      default:
-        return 'badge-ghost';
-    }
-  });
 
   readonly formattedLastSync = computed(() => {
     const iso = this.sync.lastSyncedAt();
@@ -246,13 +189,12 @@ export class CloudSyncCardComponent {
     this.busy.set(true);
     try {
       const ok = await this.sync.signIn(uid, pw, {
-        apiUrl: this.apiUrlInput().trim() || undefined,
         encryptionPassphrase: this.passphraseInput() || undefined,
       });
       if (ok) {
         this.passwordInput.set('');
         this.passphraseInput.set('');
-        this.toast.show('Cloud sync connected.');
+        this.toast.show('Signed in.');
       }
     } finally {
       this.busy.set(false);
@@ -267,19 +209,19 @@ export class CloudSyncCardComponent {
       const ok = await this.sync.unlockEncryption(this.passphraseInput());
       if (ok) {
         this.passphraseInput.set('');
-        this.toast.show('Cloud sync unlocked.');
+        this.toast.show('Unlocked.');
       }
     } finally {
       this.busy.set(false);
     }
   }
 
-  async onSyncNow(full: boolean): Promise<void> {
+  async onRefresh(): Promise<void> {
     if (this.busy()) return;
     this.busy.set(true);
     try {
-      const ok = await this.sync.syncNow({ full });
-      if (ok) this.toast.show(full ? 'Full cloud resync complete.' : 'Synced with cloud.');
+      const ok = await this.sync.syncNow({ full: false });
+      if (ok) this.toast.show('Up to date.');
     } finally {
       this.busy.set(false);
     }
@@ -290,7 +232,7 @@ export class CloudSyncCardComponent {
     if (typeof navigator !== 'undefined' && !navigator.onLine && this.sync.hasUnsyncedChanges()) {
       const ok = await this.confirmDlg.confirm(
         'Sign out while offline?',
-        'You have unsynced changes. Signing out will erase local data on this device.',
+        'You have unsaved offline changes. Signing out will clear local data on this device.',
         'Sign out',
       );
       if (!ok) return;
@@ -300,7 +242,7 @@ export class CloudSyncCardComponent {
       await this.sync.signOut({ eraseLocal: true });
       this.passwordInput.set('');
       this.passphraseInput.set('');
-      this.toast.show('Signed out and cleared local copy.');
+      this.toast.show('Signed out.');
     } finally {
       this.busy.set(false);
     }
@@ -308,15 +250,15 @@ export class CloudSyncCardComponent {
 
   async onDeleteCloudCopy(): Promise<void> {
     const ok = await this.confirmDlg.confirm(
-      'Delete cloud copy for this app?',
-      'Data saved on this device will stay intact, but the cloud backup for this app will be permanently deleted.',
-      'Delete cloud copy',
+      'Delete saved cloud data for this app?',
+      'Local data on this device will stay intact, but your saved cloud copy for this app will be permanently deleted.',
+      'Delete cloud data',
     );
     if (!ok) return;
     this.busy.set(true);
     try {
       const deleted = await this.sync.deleteCloudBackup();
-      if (deleted) this.toast.show('Cloud backup deleted.');
+      if (deleted) this.toast.show('Cloud data deleted.');
     } finally {
       this.busy.set(false);
     }
