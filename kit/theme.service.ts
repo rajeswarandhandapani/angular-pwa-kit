@@ -22,12 +22,17 @@ const VALID_IDS = new Set<string>(KIT_THEMES.map(t => t.id));
 @Injectable({ providedIn: 'root' })
 export class ThemeService {
   readonly theme = signal<KitThemeId>(this.readStored());
+  private onChange: ((id: KitThemeId) => void) | null = null;
 
   constructor() {
     this.apply(this.theme());
   }
 
-  setTheme(next: string): void {
+  setChangeListener(listener: (id: KitThemeId) => void): void {
+    this.onChange = listener;
+  }
+
+  setTheme(next: string, opts?: { silent?: boolean }): void {
     const valid: KitThemeId = VALID_IDS.has(next) ? (next as KitThemeId) : 'system';
     this.theme.set(valid);
     this.apply(valid);
@@ -35,6 +40,9 @@ export class ThemeService {
       if (valid === 'system') localStorage.removeItem(STORAGE_KEY);
       else localStorage.setItem(STORAGE_KEY, valid);
     } catch { }
+    if (!opts?.silent) {
+      this.onChange?.(valid);
+    }
   }
 
   private readStored(): KitThemeId {

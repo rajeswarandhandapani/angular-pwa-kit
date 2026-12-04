@@ -4,7 +4,7 @@ Lightweight Cloudflare Worker + D1 SQLite sync API for the 5 standalone Angular 
 
 ## First-Time Cloudflare Setup
 
-Run these commands from `c:\prorajes\repos\angular-pwa-kit\sync-worker` (if your network uses a corporate/local proxy CA, set `$env:NODE_OPTIONS='--use-system-ca'` first):
+Run these commands from `sync-worker/` (if your network uses a corporate/local proxy CA, set `$env:NODE_OPTIONS='--use-system-ca'` first):
 
 1. **Authenticate Wrangler with Cloudflare** (opens browser):
    ```powershell

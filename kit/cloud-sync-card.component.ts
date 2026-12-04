@@ -33,7 +33,7 @@ import { ToastService } from './toast.service';
                 class="input input-bordered w-full min-h-11"
                 autocomplete="username"
                 autocapitalize="none"
-                placeholder="e.g. rajes"
+                placeholder="Enter your user ID"
                 [value]="userIdInput()"
                 (input)="userIdInput.set(readInput($event))"
               />

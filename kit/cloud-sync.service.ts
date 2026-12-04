@@ -29,7 +29,8 @@ interface AppSyncMeta {
 
 const SESSION_STORAGE_KEY = 'pwa-kit-cloud-session-v1';
 const META_KEY_PREFIX = 'pwa-kit-cloud-meta:';
-const DEBOUNCE_MS = 2500;
+const DEBOUNCE_MS = 1000;
+const POLL_INTERVAL_MS = 30_000;
 const REFRESH_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
 const emptyMeta = (): AppSyncMeta => ({
@@ -46,6 +47,7 @@ export class CloudSyncService {
   private adapter: CloudSyncAdapter | null = null;
   private encryptionPassphrase: string | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
   private syncingInFlight = false;
   private syncQueued = false;
   private listenersAttached = false;
@@ -61,27 +63,39 @@ export class CloudSyncService {
   );
   readonly apiUrl = signal(this.session()?.apiUrl ?? DEFAULT_SYNC_API_URL);
   readonly status = signal<CloudSyncStatus>('idle');
+  readonly hasPending = signal(false);
   readonly lastSyncedAt = signal<string | null>(null);
   readonly lastError = signal<string | null>(null);
   readonly requireEncryption = signal(false);
   readonly encryptionUnlocked = signal(false);
 
   private readonly onOnline = (): void => {
-    if (this.signedIn()) void this.syncNow();
+    if (this.signedIn()) void this.syncNow({ silent: true });
   };
 
   private readonly onVisibility = (): void => {
     this.nowHour.set(new Date().getHours());
-    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.signedIn()) {
-      void this.syncNow();
+    if (typeof document === 'undefined' || !this.signedIn()) return;
+    if (document.visibilityState === 'visible') {
+      void this.syncNow({ silent: true });
+    } else if (document.visibilityState === 'hidden') {
+      this.flushIfDirty(true);
+    }
+  };
+
+  private readonly onPageHide = (): void => {
+    if (this.signedIn()) {
+      this.flushIfDirty(true);
     }
   };
 
   constructor() {
     this.destroyRef.onDestroy(() => {
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      if (this.pollTimer) clearInterval(this.pollTimer);
       if (this.listenersAttached && typeof window !== 'undefined' && typeof document !== 'undefined') {
         window.removeEventListener('online', this.onOnline);
+        window.removeEventListener('pagehide', this.onPageHide);
         document.removeEventListener('visibilitychange', this.onVisibility);
       }
     });
@@ -101,6 +115,7 @@ export class CloudSyncService {
 
     const meta = this.readMeta(adapter.appId);
     this.lastSyncedAt.set(meta.lastSyncedAt);
+    this.hasPending.set(meta.dirtyChunks.length > 0);
     this.lastError.set(null);
     this.attachListeners();
 
@@ -204,6 +219,7 @@ export class CloudSyncService {
     if (this.adapter) {
       this.clearMeta(this.adapter.appId);
     }
+    this.hasPending.set(false);
     this.lastSyncedAt.set(null);
     this.lastError.set(null);
     this.status.set('idle');
@@ -222,6 +238,7 @@ export class CloudSyncService {
     const set = new Set([...meta.dirtyChunks, ...ids]);
     meta.dirtyChunks = Array.from(set);
     this.writeMeta(this.adapter.appId, meta);
+    this.hasPending.set(true);
 
     if (!this.signedIn()) return;
     if (this.requireEncryption() && !this.encryptionPassphrase) return;
@@ -229,11 +246,23 @@ export class CloudSyncService {
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.syncNow();
+      void this.syncNow({ silent: true });
     }, DEBOUNCE_MS);
   }
 
-  async syncNow(opts?: { full?: boolean }): Promise<boolean> {
+  flushIfDirty(keepalive = false): void {
+    if (!this.adapter || !this.signedIn()) return;
+    if (this.requireEncryption() && !this.encryptionPassphrase) return;
+    if (this.debounceTimer || this.hasUnsyncedChanges()) {
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+      }
+      void this.syncNow({ silent: true, keepalive });
+    }
+  }
+
+  async syncNow(opts?: { full?: boolean; silent?: boolean; keepalive?: boolean }): Promise<boolean> {
     if (!this.adapter) return false;
     const sess = this.session();
     if (!sess) return false;
@@ -254,7 +283,9 @@ export class CloudSyncService {
     }
 
     this.syncingInFlight = true;
-    this.status.set('syncing');
+    if (!opts?.silent) {
+      this.status.set('syncing');
+    }
     this.lastError.set(null);
 
     try {
@@ -274,6 +305,9 @@ export class CloudSyncService {
       const since = fullPull ? 0 : meta.cursor;
 
       const pulled = await pullCloudChunks(activeSession, appId, since);
+      if (pulled.chunks.length > 0 && opts?.silent) {
+        this.status.set('syncing');
+      }
       const decodedChunks: PulledChunk[] = [];
 
       for (const chunk of pulled.chunks) {
@@ -333,6 +367,9 @@ export class CloudSyncService {
 
       const shouldEncrypt = this.requireEncryption() || Boolean(this.encryptionPassphrase);
       if (exported.length > 0) {
+        if (opts?.silent) {
+          this.status.set('syncing');
+        }
         const outgoing: OutgoingSyncChunk[] = [];
         for (const item of exported) {
           if (item.deleted) {
@@ -359,22 +396,31 @@ export class CloudSyncService {
           }
         }
 
-        const pushRes = await pushCloudChunks(activeSession, appId, outgoing);
+        const pushRes = await pushCloudChunks(
+          activeSession,
+          appId,
+          outgoing,
+          fetch,
+          { keepalive: opts?.keepalive },
+        );
         pushServerTime = pushRes.serverTime;
       }
 
       const pushedSet = new Set(exported.map(c => c.chunkId));
       const latestMeta = this.readMeta(appId);
-      const remainingDirty = latestMeta.dirtyChunks.filter(id => !pushedSet.has(id));
+      const remainingDirty = fullPull
+        ? []
+        : latestMeta.dirtyChunks.filter(id => !pushedSet.has(id));
       const nextIso = new Date().toISOString();
 
       this.writeMeta(appId, {
         cursor: Math.max(pulled.cursor, pushServerTime, latestMeta.cursor),
         lastSyncedAt: nextIso,
-        dirtyChunks: fullPull ? [] : remainingDirty,
+        dirtyChunks: remainingDirty,
         initialized: true,
       });
 
+      this.hasPending.set(remainingDirty.length > 0);
       this.lastSyncedAt.set(nextIso);
       this.status.set('synced');
       this.lastError.set(null);
@@ -397,7 +443,7 @@ export class CloudSyncService {
       this.syncingInFlight = false;
       if (this.syncQueued) {
         this.syncQueued = false;
-        void this.syncNow();
+        void this.syncNow({ silent: true });
       }
     }
   }
@@ -411,6 +457,7 @@ export class CloudSyncService {
     try {
       await deleteCloudAppBackup(sess, this.adapter.appId);
       this.writeMeta(this.adapter.appId, emptyMeta());
+      this.hasPending.set(false);
       this.lastSyncedAt.set(null);
       this.status.set('idle');
       return true;
@@ -432,7 +479,15 @@ export class CloudSyncService {
     }
     this.listenersAttached = true;
     window.addEventListener('online', this.onOnline);
+    window.addEventListener('pagehide', this.onPageHide);
     document.addEventListener('visibilitychange', this.onVisibility);
+    this.pollTimer = setInterval(() => {
+      if (!this.signedIn() || !this.adapter || this.syncingInFlight) return;
+      if (this.requireEncryption() && !this.encryptionPassphrase) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (document.visibilityState !== 'visible') return;
+      void this.syncNow({ silent: true });
+    }, POLL_INTERVAL_MS);
   }
 
   private readSession(): CloudSession | null {

@@ -54,10 +54,22 @@ export interface KitNavItem {
         }
 
         @if (sync.configured()) {
-          <div class="flex items-center gap-2 ml-auto order-2 sm:order-3 min-w-0">
+          <div class="flex items-center gap-1.5 sm:gap-2 ml-auto order-2 sm:order-3 min-w-0">
             @if (sync.signedIn()) {
+              <button
+                type="button"
+                class="btn btn-ghost btn-xs px-1.5 min-h-8 gap-1.5 font-normal"
+                data-testid="nav-sync-status"
+                [attr.title]="syncTooltip()"
+                [attr.aria-label]="'Sync status: ' + syncLabel()"
+                [disabled]="sync.status() === 'syncing'"
+                (click)="onSyncStatusClick()"
+              >
+                <span class="w-2 h-2 rounded-full flex-none" [class]="syncDotClass()"></span>
+                <span class="hidden sm:inline text-xs opacity-75">{{ syncLabel() }}</span>
+              </button>
               <span
-                class="text-xs sm:text-sm font-medium opacity-85 truncate max-w-[165px] sm:max-w-none"
+                class="text-xs sm:text-sm font-medium opacity-85 truncate max-w-[140px] sm:max-w-none"
                 data-testid="nav-greeting"
               >
                 {{ sync.greeting() }}
@@ -114,6 +126,47 @@ export class AppShellComponent {
   private readonly router = inject(Router);
 
   readonly loggingOut = signal(false);
+
+  syncLabel(): string {
+    if (this.sync.status() === 'syncing') return 'Syncing';
+    if (this.sync.hasPending()) return 'Saving';
+    switch (this.sync.status()) {
+      case 'offline':
+        return 'Offline';
+      case 'error':
+        return 'Retry';
+      case 'locked':
+        return 'Locked';
+      default:
+        return 'Synced';
+    }
+  }
+
+  syncDotClass(): string {
+    if (this.sync.status() === 'syncing') return 'bg-info animate-pulse';
+    if (this.sync.hasPending() || this.sync.status() === 'offline') return 'bg-warning';
+    if (this.sync.status() === 'error' || this.sync.status() === 'locked') return 'bg-error';
+    return 'bg-success';
+  }
+
+  syncTooltip(): string {
+    if (this.sync.status() === 'locked') return 'Encrypted sync locked — unlock on Data page';
+    if (this.sync.status() === 'error') {
+      return `${this.sync.lastError() || 'Sync failed'} — click to retry`;
+    }
+    if (this.sync.status() === 'offline') return 'Offline — changes saved locally';
+    if (this.sync.hasPending()) return 'Saving pending changes…';
+    if (this.sync.status() === 'syncing') return 'Syncing with cloud…';
+    return 'Synced with cloud — click to sync now';
+  }
+
+  onSyncStatusClick(): void {
+    if (this.sync.status() === 'locked') {
+      void this.router.navigateByUrl('/data');
+      return;
+    }
+    void this.sync.syncNow();
+  }
 
   onLoginClick(): void {
     if (this.requireAuth()) {

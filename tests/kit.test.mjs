@@ -115,8 +115,8 @@ describe('sync-ng-kit & new-ng-pwa CLI', () => {
 
 describe('kit/crypto.ts', () => {
   it('derives the exact same authProof as sync-worker and round-trips AES-GCM JSON', async () => {
-    const kitProof = await deriveAuthProof(' Rajes ', 'correct-horse-battery-staple');
-    const workerProof = await deriveClientAuthProof('rajes', 'correct-horse-battery-staple');
+    const kitProof = await deriveAuthProof(' Alex ', 'correct-horse-battery-staple');
+    const workerProof = await deriveClientAuthProof('alex', 'correct-horse-battery-staple');
     assert.equal(kitProof, workerProof);
 
     const payload = { tx: [{ id: '1', amount: 42.5 }], updatedAt: 1700000000000 };
@@ -134,7 +134,7 @@ describe('kit/cloud-sync.ts', () => {
     const mockFetch = async (url, init = {}) => {
       calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
       if (url.endsWith('/auth/login')) {
-        return new Response(JSON.stringify({ token: 'jwt-123', userId: 'rajes', expiresAt: 9999999999999 }), { status: 200 });
+        return new Response(JSON.stringify({ token: 'jwt-123', userId: 'alex', expiresAt: 9999999999999 }), { status: 200 });
       }
       if (url.includes('/sync/workout-tracker/chunks?since=100')) {
         return new Response(
@@ -159,7 +159,7 @@ describe('kit/cloud-sync.ts', () => {
       return new Response(JSON.stringify({ error: 'Unexpected' }), { status: 404 });
     };
 
-    const session = await loginToCloud('https://sync.example.workers.dev/', 'rajes', 'secret', mockFetch);
+    const session = await loginToCloud('https://sync.example.workers.dev/', 'alex', 'secret', mockFetch);
     assert.equal(session.apiUrl, 'https://sync.example.workers.dev');
     assert.equal(session.token, 'jwt-123');
 
@@ -213,8 +213,42 @@ describe('kit/cloud-sync.ts', () => {
   it('formats time-aware greetings and capitalizes userId', () => {
     assert.equal(formatGreeting(null), '');
     assert.equal(formatGreeting('  '), '');
-    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 9, 0)), 'Good morning, Rajes');
-    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 14, 0)), 'Good afternoon, Rajes');
-    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 20, 0)), 'Good evening, Rajes');
+    assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 9, 0)), 'Good morning, Alex');
+    assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 14, 0)), 'Good afternoon, Alex');
+    assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 20, 0)), 'Good evening, Alex');
+  });
+
+  it('sets keepalive on small batched pushes and omits it above 60 KB', async () => {
+    const keepalives = [];
+    const mockFetch = async (_url, init = {}) => {
+      keepalives.push(Boolean(init.keepalive));
+      return new Response(
+        JSON.stringify({ appId: 'daily-planner', serverTime: 100, saved: 1 }),
+        { status: 200 },
+      );
+    };
+    const session = {
+      apiUrl: 'https://sync.example.com',
+      token: 'jwt',
+      userId: 'alex',
+      expiresAt: 9999999999999,
+    };
+
+    await pushCloudChunks(
+      session,
+      'daily-planner',
+      [{ chunkId: 'settings', payload: '{"ok":true}' }],
+      mockFetch,
+      { keepalive: true },
+    );
+    await pushCloudChunks(
+      session,
+      'daily-planner',
+      [{ chunkId: 'tasks-2026-12', payload: 'x'.repeat(65_000) }],
+      mockFetch,
+      { keepalive: true },
+    );
+
+    assert.deepEqual(keepalives, [true, false]);
   });
 });

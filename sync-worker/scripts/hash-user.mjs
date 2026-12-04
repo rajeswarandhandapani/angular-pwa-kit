@@ -91,7 +91,7 @@ async function main() {
     const rl = createInterface({ input, output });
     try {
       while (true) {
-        const rawUser = args.user || (await rl.question('Enter userId (e.g. rajes): '));
+        const rawUser = args.user || (await rl.question('Enter userId: '));
         const normalized = rawUser.trim().toLowerCase();
         if (!normalized) {
           console.error('userId cannot be empty.');

@@ -179,6 +179,7 @@ export async function pushCloudChunks(
   appId: string,
   chunks: OutgoingSyncChunk[],
   fetchFn: typeof fetch = fetch,
+  opts?: { keepalive?: boolean },
 ): Promise<PushResponse> {
   const base = normalizeApiUrl(session.apiUrl);
   if (chunks.length === 0) {
@@ -190,20 +191,27 @@ export async function pushCloudChunks(
 
   for (let i = 0; i < chunks.length; i += MAX_CHUNKS_PER_BATCH) {
     const slice = chunks.slice(i, i + MAX_CHUNKS_PER_BATCH);
-    const res = await requestJson<PushResponse>(
-      `${base}/sync/${encodeURIComponent(appId)}/chunks`,
-      {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.token}`,
-        },
-        body: JSON.stringify({ chunks: slice }),
+    const body = JSON.stringify({ chunks: slice });
+    const useKeepalive = Boolean(opts?.keepalive && body.length <= 60_000);
+    const init: RequestInit = {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
       },
-      fetchFn,
+      body,
+      ...(useKeepalive ? { keepalive: true } : {}),
+    };
+    const res = await fetchFn(
+      `${base}/sync/${encodeURIComponent(appId)}/chunks`,
+      init,
     );
-    serverTime = res.serverTime;
-    saved += res.saved;
+    if (!res.ok) {
+      throw new CloudSyncError(await readErrorMessage(res), res.status);
+    }
+    const parsed = (await res.json()) as PushResponse;
+    serverTime = parsed.serverTime;
+    saved += parsed.saved;
   }
 
   return { appId, serverTime, saved };

@@ -93,14 +93,14 @@ function createMockD1() {
 }
 
 async function createTestEnv() {
-  const proof = await deriveClientAuthProof('rajes', 'correct-horse-battery-staple');
+  const proof = await deriveClientAuthProof('alex', 'correct-horse-battery-staple');
   const salt = base64Encode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
   const hash = base64Encode(await deriveServerHash(proof, salt, SERVER_PBKDF2_ITERATIONS));
 
   return {
     DB: createMockD1(),
     AUTH_USERS_JSON: JSON.stringify({
-      rajes: { salt, hash, iterations: SERVER_PBKDF2_ITERATIONS },
+      alex: { salt, hash, iterations: SERVER_PBKDF2_ITERATIONS },
     }),
     JWT_SECRET: 'test-jwt-secret-with-plenty-of-entropy-123456',
     ALLOWED_ORIGINS: 'https://rajeswarandhandapani.com',
@@ -109,24 +109,24 @@ async function createTestEnv() {
 }
 
 test('crypto: verifies matching proof and rejects wrong password or user', async () => {
-  const proof = await deriveClientAuthProof('Rajes', 'my-secret-pw');
+  const proof = await deriveClientAuthProof('Alex', 'my-secret-pw');
   const salt = base64Encode(new Uint8Array(16).fill(7));
   const hash = base64Encode(await deriveServerHash(proof, salt, SERVER_PBKDF2_ITERATIONS));
   const record = { salt, hash, iterations: SERVER_PBKDF2_ITERATIONS };
 
   assert.equal(await verifyAuthProof(proof, record), true);
-  const wrongProof = await deriveClientAuthProof('rajes', 'wrong-pw');
+  const wrongProof = await deriveClientAuthProof('alex', 'wrong-pw');
   assert.equal(await verifyAuthProof(wrongProof, record), false);
   assert.equal(await verifyAuthProof(proof, undefined), false);
 });
 
 test('crypto: JWT sign/verify handles valid, tampered, and expired tokens', async () => {
   const secret = 'jwt-secret-key';
-  const { token, expiresAt } = await signJwt('rajes', secret, 60);
+  const { token, expiresAt } = await signJwt('alex', secret, 60);
   assert.ok(expiresAt > Date.now());
 
   const claims = await verifyJwt(token, secret);
-  assert.equal(claims?.sub, 'rajes');
+  assert.equal(claims?.sub, 'alex');
 
   const tampered = `${token.slice(0, -2)}xx`;
   assert.equal(await verifyJwt(tampered, secret), null);
@@ -167,19 +167,19 @@ test('worker: CORS allows trusted origins and omits untrusted ones', async () =>
 
 test('worker: auth lifecycle, chunk push/pull, validation, and delete', async () => {
   const env = await createTestEnv();
-  const proof = await deriveClientAuthProof('rajes', 'correct-horse-battery-staple');
+  const proof = await deriveClientAuthProof('alex', 'correct-horse-battery-staple');
 
   const loginRes = await worker.fetch(
     new Request('https://sync.example.workers.dev/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '1.2.3.4' },
-      body: JSON.stringify({ userId: 'Rajes', authProof: proof }),
+      body: JSON.stringify({ userId: 'Alex', authProof: proof }),
     }),
     env,
   );
   assert.equal(loginRes.status, 200);
   const loginJson = await loginRes.json();
-  assert.equal(loginJson.userId, 'rajes');
+  assert.equal(loginJson.userId, 'alex');
   assert.ok(loginJson.token);
 
   const authHeaders = {
@@ -192,7 +192,7 @@ test('worker: auth lifecycle, chunk push/pull, validation, and delete', async ()
     env,
   );
   assert.equal(meRes.status, 200);
-  assert.equal((await meRes.json()).userId, 'rajes');
+  assert.equal((await meRes.json()).userId, 'alex');
 
   const unauthRes = await worker.fetch(
     new Request('https://sync.example.workers.dev/sync/workout-tracker/chunks'),
@@ -277,14 +277,14 @@ test('worker: auth lifecycle, chunk push/pull, validation, and delete', async ()
 
 test('worker: rate-limits repeated failed logins', async () => {
   const env = await createTestEnv();
-  const badProof = await deriveClientAuthProof('rajes', 'nope');
+  const badProof = await deriveClientAuthProof('alex', 'nope');
 
   for (let i = 0; i < 10; i++) {
     const res = await worker.fetch(
       new Request('https://sync.example.workers.dev/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.9' },
-        body: JSON.stringify({ userId: 'rajes', authProof: badProof }),
+        body: JSON.stringify({ userId: 'alex', authProof: badProof }),
       }),
       env,
     );
@@ -295,7 +295,7 @@ test('worker: rate-limits repeated failed logins', async () => {
     new Request('https://sync.example.workers.dev/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.9' },
-      body: JSON.stringify({ userId: 'rajes', authProof: badProof }),
+      body: JSON.stringify({ userId: 'alex', authProof: badProof }),
     }),
     env,
   );
