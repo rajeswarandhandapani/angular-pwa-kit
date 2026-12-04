@@ -33,7 +33,7 @@ export interface KitNavItem {
       <div class="app-header-inner">
         <span class="font-bold tracking-tight whitespace-nowrap order-1">{{ brand() }}</span>
 
-        @if (!requireAuth() || sync.signedIn()) {
+        @if (!requireAuth() || (sync.signedIn() && sync.status() !== 'locked')) {
           <nav aria-label="Main" class="app-nav flex gap-1 overflow-x-auto order-3 sm:order-2 w-full sm:w-auto">
             @for (item of navItems(); track item.path) {
               <button
@@ -98,11 +98,13 @@ export interface KitNavItem {
       </div>
     </header>
     <main id="main" class="app-main">
-      @if (requireAuth() && !sync.signedIn()) {
+      @if (requireAuth() && (!sync.signedIn() || sync.status() === 'locked')) {
         <section class="max-w-md w-full mx-auto pt-4 flex flex-col gap-3" data-testid="auth-gate">
           <div class="text-center flex flex-col gap-1">
             <h1 class="text-2xl font-bold tracking-tight m-0">{{ brand() }}</h1>
-            <p class="text-sm opacity-75 m-0">Sign in to continue.</p>
+            <p class="text-sm opacity-75 m-0">
+              {{ sync.signedIn() ? 'Enter your passphrase to unlock.' : 'Sign in to continue.' }}
+            </p>
           </div>
           <kit-cloud-sync-card />
         </section>

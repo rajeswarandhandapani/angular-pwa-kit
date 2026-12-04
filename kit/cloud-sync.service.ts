@@ -29,6 +29,7 @@ interface AppSyncMeta {
 
 const SESSION_STORAGE_KEY = 'pwa-kit-cloud-session-v1';
 const META_KEY_PREFIX = 'pwa-kit-cloud-meta:';
+const E2EE_CHECK_PREFIX = 'pwa-kit-e2ee-check:';
 const DEBOUNCE_MS = 1000;
 const POLL_INTERVAL_MS = 30_000;
 const REFRESH_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -188,10 +189,33 @@ export class CloudSyncService {
       this.lastError.set('Enter your encryption passphrase.');
       return false;
     }
+
+    const appId = this.adapter?.appId;
+    const verifier = appId ? this.readE2eeCheck(appId) : null;
+    if (verifier) {
+      try {
+        await decryptJson(verifier, trimmed);
+      } catch (err) {
+        this.encryptionPassphrase = null;
+        this.encryptionUnlocked.set(false);
+        this.status.set('locked');
+        this.lastError.set(
+          err instanceof Error ? err.message : 'Wrong encryption passphrase.',
+        );
+        return false;
+      }
+    }
+
     this.encryptionPassphrase = trimmed;
     this.encryptionUnlocked.set(true);
     this.lastError.set(null);
-    return this.syncNow();
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.status.set('offline');
+      return true;
+    }
+
+    return this.syncNow({ full: true });
   }
 
   hasUnsyncedChanges(): boolean {
@@ -218,6 +242,7 @@ export class CloudSyncService {
     this.encryptionUnlocked.set(false);
     if (this.adapter) {
       this.clearMeta(this.adapter.appId);
+      this.clearE2eeCheck(this.adapter.appId);
     }
     this.hasPending.set(false);
     this.lastSyncedAt.set(null);
@@ -424,6 +449,11 @@ export class CloudSyncService {
       this.lastSyncedAt.set(nextIso);
       this.status.set('synced');
       this.lastError.set(null);
+      if (this.requireEncryption() && this.encryptionPassphrase && !this.readE2eeCheck(appId)) {
+        try {
+          this.writeE2eeCheck(appId, await encryptJson({ v: 1 }, this.encryptionPassphrase));
+        } catch { }
+      }
       return true;
     } catch (err) {
       if (err instanceof CloudSyncError && err.status === 401) {
@@ -457,6 +487,7 @@ export class CloudSyncService {
     try {
       await deleteCloudAppBackup(sess, this.adapter.appId);
       this.writeMeta(this.adapter.appId, emptyMeta());
+      this.clearE2eeCheck(this.adapter.appId);
       this.hasPending.set(false);
       this.lastSyncedAt.set(null);
       this.status.set('idle');
@@ -555,6 +586,26 @@ export class CloudSyncService {
   private clearMeta(appId: string): void {
     try {
       localStorage.removeItem(`${META_KEY_PREFIX}${appId}`);
+    } catch { }
+  }
+
+  private readE2eeCheck(appId: string): string | null {
+    try {
+      return localStorage.getItem(`${E2EE_CHECK_PREFIX}${appId}`);
+    } catch {
+      return null;
+    }
+  }
+
+  private writeE2eeCheck(appId: string, cipher: string): void {
+    try {
+      localStorage.setItem(`${E2EE_CHECK_PREFIX}${appId}`, cipher);
+    } catch { }
+  }
+
+  private clearE2eeCheck(appId: string): void {
+    try {
+      localStorage.removeItem(`${E2EE_CHECK_PREFIX}${appId}`);
     } catch { }
   }
 }
