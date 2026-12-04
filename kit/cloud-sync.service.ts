@@ -1,0 +1,462 @@
+// Shared Angular Signal service coordinating cloud auth, debounced sync, and E2EE unlock state.
+
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import {
+  CloudSyncError,
+  DEFAULT_SYNC_API_URL,
+  deleteCloudAppBackup,
+  loginToCloud,
+  normalizeApiUrl,
+  pullCloudChunks,
+  pushCloudChunks,
+  refreshCloudSession,
+  type CloudSession,
+  type CloudSyncAdapter,
+  type OutgoingSyncChunk,
+  type PulledChunk,
+} from './cloud-sync';
+import { decryptJson, encryptJson } from './crypto';
+
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'locked';
+
+interface AppSyncMeta {
+  cursor: number;
+  lastSyncedAt: string | null;
+  dirtyChunks: string[];
+  initialized: boolean;
+}
+
+const SESSION_STORAGE_KEY = 'pwa-kit-cloud-session-v1';
+const META_KEY_PREFIX = 'pwa-kit-cloud-meta:';
+const DEBOUNCE_MS = 2500;
+const REFRESH_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+
+const emptyMeta = (): AppSyncMeta => ({
+  cursor: 0,
+  lastSyncedAt: null,
+  dirtyChunks: [],
+  initialized: false,
+});
+
+@Injectable({ providedIn: 'root' })
+export class CloudSyncService {
+  private readonly destroyRef = inject(DestroyRef);
+
+  private adapter: CloudSyncAdapter | null = null;
+  private encryptionPassphrase: string | null = null;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncingInFlight = false;
+  private syncQueued = false;
+  private listenersAttached = false;
+
+  readonly configured = signal(false);
+  readonly session = signal<CloudSession | null>(this.readSession());
+  readonly signedIn = computed(() => this.session() !== null);
+  readonly userId = computed(() => this.session()?.userId ?? null);
+  readonly apiUrl = signal(this.session()?.apiUrl ?? DEFAULT_SYNC_API_URL);
+  readonly status = signal<CloudSyncStatus>('idle');
+  readonly lastSyncedAt = signal<string | null>(null);
+  readonly lastError = signal<string | null>(null);
+  readonly requireEncryption = signal(false);
+  readonly encryptionUnlocked = signal(false);
+
+  private readonly onOnline = (): void => {
+    if (this.signedIn()) void this.syncNow();
+  };
+
+  private readonly onVisibility = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.signedIn()) {
+      void this.syncNow();
+    }
+  };
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      if (this.debounceTimer) clearTimeout(this.debounceTimer);
+      if (this.listenersAttached && typeof window !== 'undefined' && typeof document !== 'undefined') {
+        window.removeEventListener('online', this.onOnline);
+        document.removeEventListener('visibilitychange', this.onVisibility);
+      }
+    });
+  }
+
+  configure(adapter: CloudSyncAdapter, opts?: { apiUrl?: string }): void {
+    this.adapter = adapter;
+    this.configured.set(true);
+    this.requireEncryption.set(Boolean(adapter.requireEncryption));
+
+    if (opts?.apiUrl) {
+      this.apiUrl.set(normalizeApiUrl(opts.apiUrl));
+    } else if (this.session()?.apiUrl) {
+      this.apiUrl.set(this.session()!.apiUrl);
+    }
+
+    const meta = this.readMeta(adapter.appId);
+    this.lastSyncedAt.set(meta.lastSyncedAt);
+    this.lastError.set(null);
+    this.attachListeners();
+
+    const sess = this.session();
+    if (!sess) {
+      this.status.set('idle');
+      return;
+    }
+
+    if (this.requireEncryption() && !this.encryptionPassphrase) {
+      this.status.set('locked');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.status.set('offline');
+      return;
+    }
+
+    void this.syncNow();
+  }
+
+  async signIn(
+    userId: string,
+    password: string,
+    opts?: { apiUrl?: string; encryptionPassphrase?: string },
+  ): Promise<boolean> {
+    if (this.requireEncryption() && !opts?.encryptionPassphrase?.trim()) {
+      this.lastError.set('Encryption passphrase is required for this app.');
+      this.status.set('error');
+      return false;
+    }
+
+    const targetUrl = normalizeApiUrl(opts?.apiUrl || this.apiUrl() || DEFAULT_SYNC_API_URL);
+    this.lastError.set(null);
+
+    try {
+      const nextSession = await loginToCloud(targetUrl, userId, password);
+      this.saveSession(nextSession);
+      this.apiUrl.set(nextSession.apiUrl);
+
+      if (opts?.encryptionPassphrase) {
+        this.encryptionPassphrase = opts.encryptionPassphrase;
+        this.encryptionUnlocked.set(true);
+      } else {
+        this.encryptionPassphrase = null;
+        this.encryptionUnlocked.set(false);
+      }
+
+      if (this.adapter) {
+        const meta = this.readMeta(this.adapter.appId);
+        meta.initialized = false;
+        this.writeMeta(this.adapter.appId, meta);
+        return await this.syncNow({ full: true });
+      }
+
+      this.status.set('synced');
+      return true;
+    } catch (err) {
+      this.lastError.set(err instanceof Error ? err.message : 'Sign-in failed.');
+      this.status.set('error');
+      return false;
+    }
+  }
+
+  async unlockEncryption(passphrase: string): Promise<boolean> {
+    const trimmed = passphrase.trim();
+    if (!trimmed) {
+      this.lastError.set('Enter your encryption passphrase.');
+      return false;
+    }
+    this.encryptionPassphrase = trimmed;
+    this.encryptionUnlocked.set(true);
+    this.lastError.set(null);
+    return this.syncNow();
+  }
+
+  signOut(): void {
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.clearSession();
+    this.encryptionPassphrase = null;
+    this.encryptionUnlocked.set(false);
+    this.lastError.set(null);
+    this.status.set('idle');
+  }
+
+  markDirty(chunkIds: string | string[]): void {
+    if (!this.adapter) return;
+    const ids = (Array.isArray(chunkIds) ? chunkIds : [chunkIds]).filter(Boolean);
+    if (!ids.length) return;
+
+    const meta = this.readMeta(this.adapter.appId);
+    const set = new Set([...meta.dirtyChunks, ...ids]);
+    meta.dirtyChunks = Array.from(set);
+    this.writeMeta(this.adapter.appId, meta);
+
+    if (!this.signedIn()) return;
+    if (this.requireEncryption() && !this.encryptionPassphrase) return;
+
+    if (this.debounceTimer) clearTimeout(this.debounceTimer);
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null;
+      void this.syncNow();
+    }, DEBOUNCE_MS);
+  }
+
+  async syncNow(opts?: { full?: boolean }): Promise<boolean> {
+    if (!this.adapter) return false;
+    const sess = this.session();
+    if (!sess) return false;
+
+    if (this.requireEncryption() && !this.encryptionPassphrase) {
+      this.status.set('locked');
+      return false;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.status.set('offline');
+      return false;
+    }
+
+    if (this.syncingInFlight) {
+      this.syncQueued = true;
+      return true;
+    }
+
+    this.syncingInFlight = true;
+    this.status.set('syncing');
+    this.lastError.set(null);
+
+    try {
+      let activeSession = sess;
+      if (activeSession.expiresAt - Date.now() < REFRESH_WINDOW_MS) {
+        try {
+          activeSession = await refreshCloudSession(activeSession);
+          this.saveSession(activeSession);
+        } catch (err) {
+          if (err instanceof CloudSyncError && err.status === 401) throw err;
+        }
+      }
+
+      const appId = this.adapter.appId;
+      const meta = this.readMeta(appId);
+      const fullPull = Boolean(opts?.full) || !meta.initialized;
+      const since = fullPull ? 0 : meta.cursor;
+
+      const pulled = await pullCloudChunks(activeSession, appId, since);
+      const decodedChunks: PulledChunk[] = [];
+
+      for (const chunk of pulled.chunks) {
+        if (chunk.deleted) {
+          decodedChunks.push({
+            chunkId: chunk.chunkId,
+            data: null,
+            updatedAt: chunk.updatedAt,
+            deleted: true,
+          });
+          continue;
+        }
+
+        if (chunk.encrypted) {
+          if (!this.encryptionPassphrase) {
+            this.status.set('locked');
+            this.lastError.set('Cloud backup is encrypted. Enter your passphrase to unlock.');
+            return false;
+          }
+          try {
+            const decrypted = await decryptJson(chunk.payload, this.encryptionPassphrase);
+            decodedChunks.push({
+              chunkId: chunk.chunkId,
+              data: decrypted,
+              updatedAt: chunk.updatedAt,
+              deleted: false,
+            });
+          } catch (err) {
+            this.encryptionPassphrase = null;
+            this.encryptionUnlocked.set(false);
+            this.status.set('locked');
+            this.lastError.set(
+              err instanceof Error ? err.message : 'Wrong encryption passphrase.',
+            );
+            return false;
+          }
+        } else {
+          decodedChunks.push({
+            chunkId: chunk.chunkId,
+            data: JSON.parse(chunk.payload) as unknown,
+            updatedAt: chunk.updatedAt,
+            deleted: false,
+          });
+        }
+      }
+
+      const localWins = await this.adapter.mergeChunks(decodedChunks);
+      const toPushIds = fullPull
+        ? undefined
+        : Array.from(new Set([...meta.dirtyChunks, ...localWins]));
+
+      let pushServerTime = pulled.serverTime;
+      const exported =
+        toPushIds === undefined || toPushIds.length > 0
+          ? await this.adapter.exportChunks(toPushIds)
+          : [];
+
+      const shouldEncrypt = this.requireEncryption() || Boolean(this.encryptionPassphrase);
+      if (exported.length > 0) {
+        const outgoing: OutgoingSyncChunk[] = [];
+        for (const item of exported) {
+          if (item.deleted) {
+            outgoing.push({
+              chunkId: item.chunkId,
+              payload: '',
+              encrypted: false,
+              deleted: true,
+            });
+          } else if (shouldEncrypt && this.encryptionPassphrase) {
+            outgoing.push({
+              chunkId: item.chunkId,
+              payload: await encryptJson(item.data, this.encryptionPassphrase),
+              encrypted: true,
+              deleted: false,
+            });
+          } else {
+            outgoing.push({
+              chunkId: item.chunkId,
+              payload: JSON.stringify(item.data),
+              encrypted: false,
+              deleted: false,
+            });
+          }
+        }
+
+        const pushRes = await pushCloudChunks(activeSession, appId, outgoing);
+        pushServerTime = pushRes.serverTime;
+      }
+
+      const pushedSet = new Set(exported.map(c => c.chunkId));
+      const latestMeta = this.readMeta(appId);
+      const remainingDirty = latestMeta.dirtyChunks.filter(id => !pushedSet.has(id));
+      const nextIso = new Date().toISOString();
+
+      this.writeMeta(appId, {
+        cursor: Math.max(pulled.cursor, pushServerTime, latestMeta.cursor),
+        lastSyncedAt: nextIso,
+        dirtyChunks: fullPull ? [] : remainingDirty,
+        initialized: true,
+      });
+
+      this.lastSyncedAt.set(nextIso);
+      this.status.set('synced');
+      this.lastError.set(null);
+      return true;
+    } catch (err) {
+      if (err instanceof CloudSyncError && err.status === 401) {
+        this.signOut();
+        this.lastError.set('Session expired. Please sign in again.');
+        this.status.set('error');
+        return false;
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        this.status.set('offline');
+        return false;
+      }
+      this.lastError.set(err instanceof Error ? err.message : 'Cloud sync failed.');
+      this.status.set('error');
+      return false;
+    } finally {
+      this.syncingInFlight = false;
+      if (this.syncQueued) {
+        this.syncQueued = false;
+        void this.syncNow();
+      }
+    }
+  }
+
+  async deleteCloudBackup(): Promise<boolean> {
+    const sess = this.session();
+    if (!this.adapter || !sess) return false;
+
+    this.status.set('syncing');
+    this.lastError.set(null);
+    try {
+      await deleteCloudAppBackup(sess, this.adapter.appId);
+      this.writeMeta(this.adapter.appId, emptyMeta());
+      this.lastSyncedAt.set(null);
+      this.status.set('idle');
+      return true;
+    } catch (err) {
+      if (err instanceof CloudSyncError && err.status === 401) {
+        this.signOut();
+        this.lastError.set('Session expired. Please sign in again.');
+      } else {
+        this.lastError.set(err instanceof Error ? err.message : 'Could not delete cloud backup.');
+      }
+      this.status.set('error');
+      return false;
+    }
+  }
+
+  private attachListeners(): void {
+    if (this.listenersAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+      return;
+    }
+    this.listenersAttached = true;
+    window.addEventListener('online', this.onOnline);
+    document.addEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private readSession(): CloudSession | null {
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<CloudSession>;
+      if (
+        parsed &&
+        typeof parsed.apiUrl === 'string' &&
+        typeof parsed.token === 'string' &&
+        typeof parsed.userId === 'string' &&
+        typeof parsed.expiresAt === 'number' &&
+        parsed.expiresAt > Date.now()
+      ) {
+        return parsed as CloudSession;
+      }
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch { }
+    return null;
+  }
+
+  private saveSession(sess: CloudSession): void {
+    this.session.set(sess);
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sess));
+    } catch { }
+  }
+
+  private clearSession(): void {
+    this.session.set(null);
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch { }
+  }
+
+  private readMeta(appId: string): AppSyncMeta {
+    try {
+      const raw = localStorage.getItem(`${META_KEY_PREFIX}${appId}`);
+      if (!raw) return emptyMeta();
+      const parsed = JSON.parse(raw) as Partial<AppSyncMeta>;
+      return {
+        cursor: typeof parsed.cursor === 'number' ? parsed.cursor : 0,
+        lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+        dirtyChunks: Array.isArray(parsed.dirtyChunks) ? parsed.dirtyChunks : [],
+        initialized: Boolean(parsed.initialized),
+      };
+    } catch {
+      return emptyMeta();
+    }
+  }
+
+  private writeMeta(appId: string, meta: AppSyncMeta): void {
+    try {
+      localStorage.setItem(`${META_KEY_PREFIX}${appId}`, JSON.stringify(meta));
+    } catch { }
+  }
+}

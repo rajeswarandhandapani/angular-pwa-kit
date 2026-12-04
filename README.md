@@ -23,6 +23,14 @@ Because every app compiles its vendored `src/app/kit/` files with its own Angula
 | `ics.ts` | Recurring `.ics` calendar generator and `reminderDue` evaluator |
 | `chart-kit.ts` | Responsive SVG chart helpers (`barPath`, `niceScale`, `pointerIn`) |
 | `storage-utils.ts` | Blob file `downloadFile` and `copyText` clipboard helper |
+| `crypto.ts` | Client-side PBKDF2 auth proof derivation and AES-GCM-256 JSON encryption helpers |
+| `cloud-sync.ts` | Pure HTTP sync client (`loginToCloud`, `pullCloudChunks`, `pushCloudChunks`, `mergeRecordMap`) |
+| `cloud-sync.service.ts` | Signal-based `CloudSyncService` for auth session, debounced delta sync, and E2EE unlock state |
+| `cloud-sync-card.component.ts` | Drop-in DaisyUI `<kit-cloud-sync-card>` login, unlock, and sync controls |
+
+## Cloud Sync Backend (`sync-worker/`)
+
+Contains the shared Cloudflare Worker + D1 SQLite sync API (`pwa-sync-worker`) used by `kit/cloud-sync.service.ts`. See [`sync-worker/README.md`](./sync-worker/README.md) for deployment and secret setup.
 
 ## Commands
 

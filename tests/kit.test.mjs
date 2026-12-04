@@ -9,6 +9,15 @@ import {
 } from '../kit/dates.ts';
 import { makeCalendar, reminderDue } from '../kit/ics.ts';
 import { barPath, niceScale } from '../kit/chart-kit.ts';
+import { decryptJson, deriveAuthProof, encryptJson } from '../kit/crypto.ts';
+import {
+  deleteCloudAppBackup,
+  loginToCloud,
+  mergeRecordMap,
+  pullCloudChunks,
+  pushCloudChunks,
+} from '../kit/cloud-sync.ts';
+import { deriveClientAuthProof } from '../sync-worker/src/crypto.ts';
 
 const require = createRequire(import.meta.url);
 const { inspectApp, syncNgKit } = require('../bin/sync-ng-kit.cjs');
@@ -100,5 +109,103 @@ describe('sync-ng-kit & new-ng-pwa CLI', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('kit/crypto.ts', () => {
+  it('derives the exact same authProof as sync-worker and round-trips AES-GCM JSON', async () => {
+    const kitProof = await deriveAuthProof(' Rajes ', 'correct-horse-battery-staple');
+    const workerProof = await deriveClientAuthProof('rajes', 'correct-horse-battery-staple');
+    assert.equal(kitProof, workerProof);
+
+    const payload = { tx: [{ id: '1', amount: 42.5 }], updatedAt: 1700000000000 };
+    const cipher = await encryptJson(payload, 'vault-passphrase', 5000);
+    const decrypted = await decryptJson(cipher, 'vault-passphrase');
+    assert.deepEqual(decrypted, payload);
+
+    await assert.rejects(() => decryptJson(cipher, 'wrong-passphrase'), /Wrong encryption passphrase/);
+  });
+});
+
+describe('kit/cloud-sync.ts', () => {
+  it('handles login, pull, batched push (105 chunks -> 2 PUTs), and delete', async () => {
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      if (url.endsWith('/auth/login')) {
+        return new Response(JSON.stringify({ token: 'jwt-123', userId: 'rajes', expiresAt: 9999999999999 }), { status: 200 });
+      }
+      if (url.includes('/sync/workout-tracker/chunks?since=100')) {
+        return new Response(
+          JSON.stringify({
+            appId: 'workout-tracker',
+            serverTime: 500,
+            cursor: 500,
+            chunks: [{ chunkId: 'settings', payload: '{"rest":75}', encrypted: false, updatedAt: 500, deleted: false }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/sync/workout-tracker/chunks') && init.method === 'PUT') {
+        return new Response(
+          JSON.stringify({ appId: 'workout-tracker', serverTime: 600, saved: JSON.parse(init.body).chunks.length }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/sync/workout-tracker') && init.method === 'DELETE') {
+        return new Response(JSON.stringify({ appId: 'workout-tracker', deleted: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'Unexpected' }), { status: 404 });
+    };
+
+    const session = await loginToCloud('https://sync.example.workers.dev/', 'rajes', 'secret', mockFetch);
+    assert.equal(session.apiUrl, 'https://sync.example.workers.dev');
+    assert.equal(session.token, 'jwt-123');
+
+    const pulled = await pullCloudChunks(session, 'workout-tracker', 100, mockFetch);
+    assert.equal(pulled.chunks.length, 1);
+    assert.equal(pulled.cursor, 500);
+
+    const outgoing = Array.from({ length: 105 }, (_, i) => ({
+      chunkId: `c-${i}`,
+      payload: '{}',
+      encrypted: false,
+      deleted: false,
+    }));
+    const pushed = await pushCloudChunks(session, 'workout-tracker', outgoing, mockFetch);
+    assert.equal(pushed.saved, 105);
+    assert.equal(calls.filter(c => c.method === 'PUT').length, 2);
+    assert.equal(calls.filter(c => c.method === 'PUT')[0].body.chunks.length, 100);
+    assert.equal(calls.filter(c => c.method === 'PUT')[1].body.chunks.length, 5);
+
+    await deleteCloudAppBackup(session, 'workout-tracker', mockFetch);
+    assert.equal(calls.at(-1).method, 'DELETE');
+  });
+
+  it('merges TimestampedRecord maps using _updatedAt and tombstones', () => {
+    const localMap = {
+      a: { val: 'local-newer', _updatedAt: 200 },
+      b: { val: 'remote-newer', _updatedAt: 100 },
+      c: { val: 'local-only', _updatedAt: 150 },
+      d: { val: 'same-ts', _updatedAt: 300 },
+      e: { val: 'alive', _updatedAt: 100 },
+    };
+    const remoteMap = {
+      a: { val: 'remote-older', _updatedAt: 100 },
+      b: { val: 'remote-won', _updatedAt: 250 },
+      d: { val: 'same-ts', _updatedAt: 300 },
+      e: { _deleted: true, _updatedAt: 400 },
+      f: { val: 'remote-only', _updatedAt: 180 },
+    };
+
+    const res = mergeRecordMap(localMap, remoteMap);
+    assert.equal(res.changed, true);
+    assert.deepEqual(res.localWins.sort(), ['a', 'c']);
+    assert.equal(res.merged.a.val, 'local-newer');
+    assert.equal(res.merged.b.val, 'remote-won');
+    assert.equal(res.merged.c.val, 'local-only');
+    assert.equal(res.merged.d.val, 'same-ts');
+    assert.equal(res.merged.e._deleted, true);
+    assert.equal(res.merged.f.val, 'remote-only');
   });
 });
