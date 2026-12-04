@@ -34,7 +34,7 @@ Run these commands from `c:\prorajes\repos\angular-pwa-kit\sync-worker` (if your
    ```
 7. **Verify the live endpoint:**
    ```powershell
-   Invoke-RestMethod https://pwa-sync-worker.<your-subdomain>.workers.dev/health
+   Invoke-RestMethod https://sync.rajeswarandhandapani.com/health
    ```
 
 ## Local Development & Tests

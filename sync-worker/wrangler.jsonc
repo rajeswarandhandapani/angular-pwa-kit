@@ -3,6 +3,9 @@
   "name": "pwa-sync-worker",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-01",
+  "routes": [
+    { "pattern": "sync.rajeswarandhandapani.com", "custom_domain": true }
+  ],
   "vars": {
     "ALLOWED_ORIGINS": "https://rajeswarandhandapani.com",
     "ALLOW_LOCALHOST": "true"

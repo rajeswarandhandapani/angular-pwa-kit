@@ -2,7 +2,7 @@
 
 import { deriveAuthProof } from './crypto';
 
-export const DEFAULT_SYNC_API_URL = 'https://pwa-sync-worker.pwa-sync-worker.workers.dev';
+export const DEFAULT_SYNC_API_URL = 'https://sync.rajeswarandhandapani.com';
 const MAX_CHUNKS_PER_BATCH = 100;
 
 export class CloudSyncError extends Error {
@@ -68,6 +68,17 @@ export interface CloudSyncAdapter {
   requireEncryption?: boolean;
   exportChunks: (chunkIds?: string[]) => Promise<ExportedChunk[]>;
   mergeChunks: (chunks: PulledChunk[]) => Promise<string[]>;
+  clearLocalData?: () => Promise<void>;
+}
+
+export function formatGreeting(userId: string | null, date: Date = new Date()): string {
+  const clean = (userId ?? '').trim();
+  if (!clean) return '';
+  const name = clean[0].toUpperCase() + clean.slice(1);
+  const hour = date.getHours();
+  if (hour < 12) return `Good morning, ${name}`;
+  if (hour < 17) return `Good afternoon, ${name}`;
+  return `Good evening, ${name}`;
 }
 
 export interface TimestampedRecord {

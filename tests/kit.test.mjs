@@ -12,6 +12,7 @@ import { barPath, niceScale } from '../kit/chart-kit.ts';
 import { decryptJson, deriveAuthProof, encryptJson } from '../kit/crypto.ts';
 import {
   deleteCloudAppBackup,
+  formatGreeting,
   loginToCloud,
   mergeRecordMap,
   pullCloudChunks,
@@ -207,5 +208,13 @@ describe('kit/cloud-sync.ts', () => {
     assert.equal(res.merged.d.val, 'same-ts');
     assert.equal(res.merged.e._deleted, true);
     assert.equal(res.merged.f.val, 'remote-only');
+  });
+
+  it('formats time-aware greetings and capitalizes userId', () => {
+    assert.equal(formatGreeting(null), '');
+    assert.equal(formatGreeting('  '), '');
+    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 9, 0)), 'Good morning, Rajes');
+    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 14, 0)), 'Good afternoon, Rajes');
+    assert.equal(formatGreeting('rajes', new Date(2026, 11, 4, 20, 0)), 'Good evening, Rajes');
   });
 });

@@ -5,6 +5,7 @@ import {
   CloudSyncError,
   DEFAULT_SYNC_API_URL,
   deleteCloudAppBackup,
+  formatGreeting,
   loginToCloud,
   normalizeApiUrl,
   pullCloudChunks,
@@ -49,10 +50,15 @@ export class CloudSyncService {
   private syncQueued = false;
   private listenersAttached = false;
 
+  private readonly nowHour = signal(new Date().getHours());
+
   readonly configured = signal(false);
   readonly session = signal<CloudSession | null>(this.readSession());
   readonly signedIn = computed(() => this.session() !== null);
   readonly userId = computed(() => this.session()?.userId ?? null);
+  readonly greeting = computed(() =>
+    formatGreeting(this.userId(), new Date(2000, 0, 1, this.nowHour())),
+  );
   readonly apiUrl = signal(this.session()?.apiUrl ?? DEFAULT_SYNC_API_URL);
   readonly status = signal<CloudSyncStatus>('idle');
   readonly lastSyncedAt = signal<string | null>(null);
@@ -65,6 +71,7 @@ export class CloudSyncService {
   };
 
   private readonly onVisibility = (): void => {
+    this.nowHour.set(new Date().getHours());
     if (typeof document !== 'undefined' && document.visibilityState === 'visible' && this.signedIn()) {
       void this.syncNow();
     }
@@ -83,6 +90,7 @@ export class CloudSyncService {
   configure(adapter: CloudSyncAdapter, opts?: { apiUrl?: string }): void {
     this.adapter = adapter;
     this.configured.set(true);
+    this.nowHour.set(new Date().getHours());
     this.requireEncryption.set(Boolean(adapter.requireEncryption));
 
     if (opts?.apiUrl) {
@@ -131,6 +139,7 @@ export class CloudSyncService {
 
     try {
       const nextSession = await loginToCloud(targetUrl, userId, password);
+      this.nowHour.set(new Date().getHours());
       this.saveSession(nextSession);
       this.apiUrl.set(nextSession.apiUrl);
 
@@ -170,16 +179,38 @@ export class CloudSyncService {
     return this.syncNow();
   }
 
-  signOut(): void {
+  hasUnsyncedChanges(): boolean {
+    if (!this.adapter) return false;
+    return this.readMeta(this.adapter.appId).dirtyChunks.length > 0;
+  }
+
+  async signOut(opts: { eraseLocal?: boolean } = {}): Promise<void> {
+    const eraseLocal = opts.eraseLocal ?? true;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    this.syncQueued = false;
+
+    const online = typeof navigator === 'undefined' || navigator.onLine;
+    const unlocked = !this.requireEncryption() || Boolean(this.encryptionPassphrase);
+    if (eraseLocal && this.signedIn() && online && unlocked && this.hasUnsyncedChanges()) {
+      await this.syncNow().catch(() => false);
+    }
+
     this.clearSession();
     this.encryptionPassphrase = null;
     this.encryptionUnlocked.set(false);
+    if (this.adapter) {
+      this.clearMeta(this.adapter.appId);
+    }
+    this.lastSyncedAt.set(null);
     this.lastError.set(null);
     this.status.set('idle');
+
+    if (eraseLocal && this.adapter?.clearLocalData) {
+      await this.adapter.clearLocalData();
+    }
   }
 
   markDirty(chunkIds: string | string[]): void {
@@ -350,7 +381,7 @@ export class CloudSyncService {
       return true;
     } catch (err) {
       if (err instanceof CloudSyncError && err.status === 401) {
-        this.signOut();
+        await this.signOut({ eraseLocal: false });
         this.lastError.set('Session expired. Please sign in again.');
         this.status.set('error');
         return false;
@@ -385,7 +416,7 @@ export class CloudSyncService {
       return true;
     } catch (err) {
       if (err instanceof CloudSyncError && err.status === 401) {
-        this.signOut();
+        await this.signOut({ eraseLocal: false });
         this.lastError.set('Session expired. Please sign in again.');
       } else {
         this.lastError.set(err instanceof Error ? err.message : 'Could not delete cloud backup.');
@@ -417,6 +448,12 @@ export class CloudSyncService {
         typeof parsed.expiresAt === 'number' &&
         parsed.expiresAt > Date.now()
       ) {
+        if (parsed.apiUrl === 'https://pwa-sync-worker.pwa-sync-worker.workers.dev') {
+          parsed.apiUrl = DEFAULT_SYNC_API_URL;
+          try {
+            localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(parsed));
+          } catch { }
+        }
         return parsed as CloudSession;
       }
       localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -457,6 +494,12 @@ export class CloudSyncService {
   private writeMeta(appId: string, meta: AppSyncMeta): void {
     try {
       localStorage.setItem(`${META_KEY_PREFIX}${appId}`, JSON.stringify(meta));
+    } catch { }
+  }
+
+  private clearMeta(appId: string): void {
+    try {
+      localStorage.removeItem(`${META_KEY_PREFIX}${appId}`);
     } catch { }
   }
 }

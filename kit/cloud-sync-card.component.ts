@@ -28,6 +28,7 @@ import { ToastService } from './toast.service';
             <label class="flex flex-col gap-1">
               <span class="text-xs opacity-75">User ID</span>
               <input
+                id="cloud-sync-userid"
                 type="text"
                 class="input input-bordered w-full min-h-11"
                 autocomplete="username"
@@ -284,11 +285,25 @@ export class CloudSyncCardComponent {
     }
   }
 
-  onSignOut(): void {
-    this.sync.signOut();
-    this.passwordInput.set('');
-    this.passphraseInput.set('');
-    this.toast.show('Signed out of cloud sync.');
+  async onSignOut(): Promise<void> {
+    if (this.busy()) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine && this.sync.hasUnsyncedChanges()) {
+      const ok = await this.confirmDlg.confirm(
+        'Sign out while offline?',
+        'You have unsynced changes. Signing out will erase local data on this device.',
+        'Sign out',
+      );
+      if (!ok) return;
+    }
+    this.busy.set(true);
+    try {
+      await this.sync.signOut({ eraseLocal: true });
+      this.passwordInput.set('');
+      this.passphraseInput.set('');
+      this.toast.show('Signed out and cleared local copy.');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   async onDeleteCloudCopy(): Promise<void> {
