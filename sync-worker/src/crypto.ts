@@ -7,6 +7,8 @@ const DUMMY_SALT_B64 = 'AAAAAAAAAAAAAAAAAAAAAA==';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+export type UserRole = 'admin' | 'user';
+
 export interface UserHashRecord {
   salt: string;
   hash: string;
@@ -17,6 +19,8 @@ export interface JwtPayload {
   sub: string;
   iat: number;
   exp: number;
+  tv?: number;
+  role?: UserRole;
 }
 
 export function base64Encode(bytes: Uint8Array): string {
@@ -126,16 +130,55 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
   );
 }
 
+export async function createServerPasswordRecord(authProof: string): Promise<UserHashRecord> {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(16)));
+  const salt = base64Encode(saltBytes);
+  const hashBytes = await deriveServerHash(authProof, salt, SERVER_PBKDF2_ITERATIONS);
+  return {
+    salt,
+    hash: base64Encode(hashBytes),
+    iterations: SERVER_PBKDF2_ITERATIONS,
+  };
+}
+
+export function normalizeInviteCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateInviteCode(): string {
+  const raw = crypto.getRandomValues(new Uint8Array(16));
+  const chars: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    chars.push(INVITE_ALPHABET[raw[i] % INVITE_ALPHABET.length]);
+  }
+  return `${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}-${chars.slice(8, 12).join('')}-${chars.slice(12, 16).join('')}`;
+}
+
 export async function signJwt(
   userId: string,
   secret: string,
   ttlSeconds = DEFAULT_JWT_TTL_SECONDS,
+  opts?: { tokenVersion?: number; role?: UserRole },
 ): Promise<{ token: string; expiresAt: number }> {
   const iat = Math.floor(Date.now() / 1000);
   const exp = iat + ttlSeconds;
+  const tv = opts?.tokenVersion ?? 1;
+  const role: UserRole = opts?.role === 'admin' ? 'admin' : 'user';
   const header = base64UrlEncode(textEncoder.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
   const payload = base64UrlEncode(
-    textEncoder.encode(JSON.stringify({ sub: userId, iat, exp } satisfies JwtPayload)),
+    textEncoder.encode(JSON.stringify({ sub: userId, iat, exp, tv, role } satisfies JwtPayload)),
   );
   const signingInput = `${header}.${payload}`;
   const key = await importHmacKey(secret);
@@ -176,7 +219,14 @@ export async function verifyJwt(
     }
     if (payload.exp <= nowSec) return null;
 
-    return { sub: payload.sub, iat: payload.iat, exp: payload.exp };
+    const tv =
+      typeof payload.tv === 'number' && Number.isInteger(payload.tv) && payload.tv >= 1
+        ? payload.tv
+        : 1;
+    const role: UserRole | undefined =
+      payload.role === 'admin' || payload.role === 'user' ? payload.role : undefined;
+
+    return { sub: payload.sub, iat: payload.iat, exp: payload.exp, tv, ...(role ? { role } : {}) };
   } catch {
     return null;
   }

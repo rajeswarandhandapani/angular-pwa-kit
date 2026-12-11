@@ -11,12 +11,19 @@ import { makeCalendar, reminderDue } from '../kit/ics.ts';
 import { barPath, niceScale } from '../kit/chart-kit.ts';
 import { decryptJson, deriveAuthProof, encryptJson } from '../kit/crypto.ts';
 import {
+  changeCloudPassword,
+  createAdminInvite,
   deleteCloudAppBackup,
   formatGreeting,
+  listAdminUsers,
   loginToCloud,
+  logoutAllCloudSessions,
   mergeRecordMap,
   pullCloudChunks,
   pushCloudChunks,
+  reconcileLocalOwnerAction,
+  registerWithInvite,
+  updateCloudProfile,
 } from '../kit/cloud-sync.ts';
 import { deriveClientAuthProof } from '../sync-worker/src/crypto.ts';
 
@@ -210,12 +217,148 @@ describe('kit/cloud-sync.ts', () => {
     assert.equal(res.merged.f.val, 'remote-only');
   });
 
-  it('formats time-aware greetings and capitalizes userId', () => {
+  it('formats time-aware greetings for display names and lowercase userIds', () => {
     assert.equal(formatGreeting(null), '');
     assert.equal(formatGreeting('  '), '');
     assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 9, 0)), 'Good morning, Alex');
     assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 14, 0)), 'Good afternoon, Alex');
     assert.equal(formatGreeting('alex', new Date(2026, 11, 4, 20, 0)), 'Good evening, Alex');
+    assert.equal(formatGreeting('Maya K.', new Date(2026, 11, 4, 9, 0)), 'Good morning, Maya K.');
+    assert.equal(formatGreeting('McDonald', new Date(2026, 11, 4, 14, 0)), 'Good afternoon, McDonald');
+  });
+
+  it('reconciles local owner transitions safely across users, logouts, 401 expiry, and anonymous mode', () => {
+    // Cross-app user switch (User A -> User B): must wipe local data
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: 'maya',
+        localOwner: 'alex',
+        metaInitialized: true,
+        allowAnonymousMerge: false,
+      }),
+      { clearLocal: true, nextOwner: 'maya', forceFullPull: true },
+    );
+
+    // Same user re-login after 401 expiry: preserve offline edits
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: 'alex',
+        localOwner: 'alex',
+        metaInitialized: true,
+        allowAnonymousMerge: false,
+      }),
+      { clearLocal: false, nextOwner: 'alex', forceFullPull: false },
+    );
+
+    // Existing single-user upgrading to multi-user (already initialized)
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: 'alex',
+        localOwner: null,
+        metaInitialized: true,
+        allowAnonymousMerge: false,
+      }),
+      { clearLocal: false, nextOwner: 'alex', forceFullPull: false },
+    );
+
+    // First-time sign-in with unowned pre-login data: adopt and force full pull/merge
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: 'maya',
+        localOwner: null,
+        metaInitialized: false,
+        allowAnonymousMerge: false,
+      }),
+      { clearLocal: false, nextOwner: 'maya', forceFullPull: true },
+    );
+
+    // Optional-auth app (Little Learners) signing in from anonymous play: merge local progress
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: 'maya',
+        localOwner: null,
+        metaInitialized: false,
+        allowAnonymousMerge: true,
+      }),
+      { clearLocal: false, nextOwner: 'maya', forceFullPull: true },
+    );
+
+    // Signed out in another app on same origin: wipe stale local data
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: null,
+        localOwner: 'alex',
+        metaInitialized: true,
+        allowAnonymousMerge: true,
+      }),
+      { clearLocal: true, nextOwner: null, forceFullPull: false },
+    );
+
+    // Anonymous local play with no owner: keep intact
+    assert.deepEqual(
+      reconcileLocalOwnerAction({
+        sessionUserId: null,
+        localOwner: null,
+        metaInitialized: false,
+        allowAnonymousMerge: true,
+      }),
+      { clearLocal: false, nextOwner: null, forceFullPull: false },
+    );
+  });
+
+  it('calls register, profile, change-password, logout-all, and admin endpoints cleanly', async () => {
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      if (url.endsWith('/auth/register')) {
+        return new Response(
+          JSON.stringify({ token: 'jwt-new', userId: 'maya', displayName: 'Maya', role: 'user', expiresAt: 9999999999999 }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith('/auth/profile') && init.method === 'PATCH') {
+        return new Response(JSON.stringify({ userId: 'maya', displayName: 'Maya K.', role: 'user' }), { status: 200 });
+      }
+      if (url.endsWith('/auth/change-password')) {
+        return new Response(
+          JSON.stringify({ token: 'jwt-v2', userId: 'maya', displayName: 'Maya K.', role: 'user', expiresAt: 9999999999999 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/auth/logout-all')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/admin/invites')) {
+        return new Response(
+          JSON.stringify({ code: 'ABCD-1234-EFGH-5678', codeHash: '0'.repeat(64), purpose: 'register', suggestedUserId: 'sam', displayName: 'Sam', role: 'user', createdBy: 'alex', createdAt: 1, expiresAt: 2 }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith('/admin/users')) {
+        return new Response(JSON.stringify({ users: [], invites: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+    };
+
+    const sess = await registerWithInvite(
+      'https://sync.example.com',
+      { inviteCode: 'ABCD-EFGH', userId: 'maya', displayName: 'Maya', password: 'password-123' },
+      mockFetch,
+    );
+    assert.equal(sess.displayName, 'Maya');
+    assert.equal(sess.role, 'user');
+
+    const profile = await updateCloudProfile(sess, { displayName: 'Maya K.' }, mockFetch);
+    assert.equal(profile.displayName, 'Maya K.');
+
+    const rotated = await changeCloudPassword(sess, 'password-123', 'password-456', mockFetch);
+    assert.equal(rotated.token, 'jwt-v2');
+
+    await logoutAllCloudSessions(rotated, mockFetch);
+    await createAdminInvite(rotated, { suggestedUserId: 'sam', displayName: 'Sam' }, mockFetch);
+    const dir = await listAdminUsers(rotated, mockFetch);
+    assert.deepEqual(dir, { users: [], invites: [] });
+    assert.equal(calls.length, 6);
   });
 
   it('sets keepalive on small batched pushes and omits it above 60 KB', async () => {

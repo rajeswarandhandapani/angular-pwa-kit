@@ -1,9 +1,11 @@
-// Pure HTTP sync client and record merge helpers for the Cloudflare Worker sync API.
+// Pure HTTP sync client, multi-user account API helpers, owner reconciliation, and record merge helpers.
 
 import { deriveAuthProof } from './crypto';
 
 export const DEFAULT_SYNC_API_URL = 'https://sync.rajeswarandhandapani.com';
 const MAX_CHUNKS_PER_BATCH = 100;
+
+export type CloudUserRole = 'admin' | 'user';
 
 export class CloudSyncError extends Error {
   readonly status: number;
@@ -19,7 +21,45 @@ export interface CloudSession {
   apiUrl: string;
   token: string;
   userId: string;
+  displayName?: string;
+  role?: CloudUserRole;
   expiresAt: number;
+}
+
+export interface CloudProfile {
+  userId: string;
+  displayName: string;
+  role: CloudUserRole;
+  expiresAt?: number;
+}
+
+export interface AdminUserRecord {
+  userId: string;
+  displayName: string;
+  role: CloudUserRole;
+  disabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminInviteRecord {
+  codeHash: string;
+  purpose: 'register' | 'reset';
+  suggestedUserId: string | null;
+  displayName: string | null;
+  role: CloudUserRole;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CreatedInviteResponse extends AdminInviteRecord {
+  code: string;
+}
+
+export interface AdminDirectoryResponse {
+  users: AdminUserRecord[];
+  invites: AdminInviteRecord[];
 }
 
 export interface RemoteSyncChunk {
@@ -66,15 +106,52 @@ export interface PulledChunk {
 export interface CloudSyncAdapter {
   appId: string;
   requireEncryption?: boolean;
+  allowAnonymousMerge?: boolean;
   exportChunks: (chunkIds?: string[]) => Promise<ExportedChunk[]>;
   mergeChunks: (chunks: PulledChunk[]) => Promise<string[]>;
   clearLocalData?: () => Promise<void>;
 }
 
-export function formatGreeting(userId: string | null, date: Date = new Date()): string {
-  const clean = (userId ?? '').trim();
+export interface LocalOwnerDecision {
+  clearLocal: boolean;
+  nextOwner: string | null;
+  forceFullPull: boolean;
+}
+
+/**
+ * Pure state-machine deciding whether local app storage must be wiped before hydrating/syncing.
+ * Prevents cross-user data leakage across same-origin PWAs and after 401 session expiry.
+ */
+export function reconcileLocalOwnerAction(input: {
+  sessionUserId: string | null;
+  localOwner: string | null;
+  metaInitialized: boolean;
+  allowAnonymousMerge?: boolean;
+}): LocalOwnerDecision {
+  const sessionUser = input.sessionUserId?.trim().toLowerCase() || null;
+  const owner = input.localOwner?.trim().toLowerCase() || null;
+
+  if (sessionUser) {
+    if (owner && owner !== sessionUser) {
+      return { clearLocal: true, nextOwner: sessionUser, forceFullPull: true };
+    }
+    if (owner === sessionUser) {
+      return { clearLocal: false, nextOwner: sessionUser, forceFullPull: false };
+    }
+    return { clearLocal: false, nextOwner: sessionUser, forceFullPull: !input.metaInitialized };
+  }
+
+  if (owner) {
+    return { clearLocal: true, nextOwner: null, forceFullPull: false };
+  }
+
+  return { clearLocal: false, nextOwner: null, forceFullPull: false };
+}
+
+export function formatGreeting(nameOrUserId: string | null, date: Date = new Date()): string {
+  const clean = (nameOrUserId ?? '').trim();
   if (!clean) return '';
-  const name = clean[0].toUpperCase() + clean.slice(1);
+  const name = clean === clean.toLowerCase() ? clean[0].toUpperCase() + clean.slice(1) : clean;
   const hour = date.getHours();
   if (hour < 12) return `Good morning, ${name}`;
   if (hour < 17) return `Good afternoon, ${name}`;
@@ -110,6 +187,25 @@ async function requestJson<T>(
   return (await res.json()) as T;
 }
 
+interface AuthSessionPayload {
+  token: string;
+  userId: string;
+  displayName?: string;
+  role?: CloudUserRole;
+  expiresAt: number;
+}
+
+function toCloudSession(base: string, data: AuthSessionPayload): CloudSession {
+  return {
+    apiUrl: base,
+    token: data.token,
+    userId: data.userId,
+    ...(data.displayName ? { displayName: data.displayName } : {}),
+    ...(data.role === 'admin' || data.role === 'user' ? { role: data.role } : {}),
+    expiresAt: data.expiresAt,
+  };
+}
+
 export async function loginToCloud(
   apiUrl: string,
   userId: string,
@@ -118,7 +214,7 @@ export async function loginToCloud(
 ): Promise<CloudSession> {
   const base = normalizeApiUrl(apiUrl);
   const authProof = await deriveAuthProof(userId, password);
-  const data = await requestJson<{ token: string; userId: string; expiresAt: number }>(
+  const data = await requestJson<AuthSessionPayload>(
     `${base}/auth/login`,
     {
       method: 'POST',
@@ -127,12 +223,71 @@ export async function loginToCloud(
     },
     fetchFn,
   );
-  return {
-    apiUrl: base,
-    token: data.token,
-    userId: data.userId,
-    expiresAt: data.expiresAt,
-  };
+  return toCloudSession(base, data);
+}
+
+export async function registerWithInvite(
+  apiUrl: string,
+  params: { inviteCode: string; userId: string; displayName?: string; password: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudSession> {
+  const base = normalizeApiUrl(apiUrl);
+  const normalizedUser = params.userId.trim().toLowerCase();
+  const authProof = await deriveAuthProof(normalizedUser, params.password);
+  const data = await requestJson<AuthSessionPayload>(
+    `${base}/auth/register`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        inviteCode: params.inviteCode.trim(),
+        userId: normalizedUser,
+        displayName: params.displayName?.trim() || undefined,
+        authProof,
+      }),
+    },
+    fetchFn,
+  );
+  return toCloudSession(base, data);
+}
+
+export async function resetPasswordWithCode(
+  apiUrl: string,
+  params: { code: string; userId: string; newPassword: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudSession> {
+  const base = normalizeApiUrl(apiUrl);
+  const normalizedUser = params.userId.trim().toLowerCase();
+  const newAuthProof = await deriveAuthProof(normalizedUser, params.newPassword);
+  const data = await requestJson<AuthSessionPayload>(
+    `${base}/auth/reset-password`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: params.code.trim(),
+        userId: normalizedUser,
+        newAuthProof,
+      }),
+    },
+    fetchFn,
+  );
+  return toCloudSession(base, data);
+}
+
+export async function fetchCloudMe(
+  session: CloudSession,
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudProfile> {
+  const base = normalizeApiUrl(session.apiUrl);
+  return requestJson<CloudProfile>(
+    `${base}/auth/me`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${session.token}` },
+    },
+    fetchFn,
+  );
 }
 
 export async function refreshCloudSession(
@@ -140,7 +295,7 @@ export async function refreshCloudSession(
   fetchFn: typeof fetch = fetch,
 ): Promise<CloudSession> {
   const base = normalizeApiUrl(session.apiUrl);
-  const data = await requestJson<{ token: string; userId: string; expiresAt: number }>(
+  const data = await requestJson<AuthSessionPayload>(
     `${base}/auth/refresh`,
     {
       method: 'POST',
@@ -148,12 +303,151 @@ export async function refreshCloudSession(
     },
     fetchFn,
   );
-  return {
-    apiUrl: base,
-    token: data.token,
-    userId: data.userId,
-    expiresAt: data.expiresAt,
-  };
+  return toCloudSession(base, data);
+}
+
+export async function updateCloudProfile(
+  session: CloudSession,
+  patch: { displayName: string },
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudProfile> {
+  const base = normalizeApiUrl(session.apiUrl);
+  return requestJson<CloudProfile>(
+    `${base}/auth/profile`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ displayName: patch.displayName.trim() }),
+    },
+    fetchFn,
+  );
+}
+
+export async function changeCloudPassword(
+  session: CloudSession,
+  currentPassword: string,
+  newPassword: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<CloudSession> {
+  const base = normalizeApiUrl(session.apiUrl);
+  const [currentAuthProof, newAuthProof] = await Promise.all([
+    deriveAuthProof(session.userId, currentPassword),
+    deriveAuthProof(session.userId, newPassword),
+  ]);
+  const data = await requestJson<AuthSessionPayload>(
+    `${base}/auth/change-password`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify({ currentAuthProof, newAuthProof }),
+    },
+    fetchFn,
+  );
+  return toCloudSession(base, data);
+}
+
+export async function logoutAllCloudSessions(
+  session: CloudSession,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const base = normalizeApiUrl(session.apiUrl);
+  await requestJson<{ ok: boolean }>(
+    `${base}/auth/logout-all`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session.token}` },
+    },
+    fetchFn,
+  );
+}
+
+export async function listAdminUsers(
+  session: CloudSession,
+  fetchFn: typeof fetch = fetch,
+): Promise<AdminDirectoryResponse> {
+  const base = normalizeApiUrl(session.apiUrl);
+  return requestJson<AdminDirectoryResponse>(
+    `${base}/admin/users`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${session.token}` },
+    },
+    fetchFn,
+  );
+}
+
+export async function createAdminInvite(
+  session: CloudSession,
+  payload: {
+    purpose?: 'register' | 'reset';
+    suggestedUserId?: string;
+    displayName?: string;
+    role?: CloudUserRole;
+    expiresInHours?: number;
+  },
+  fetchFn: typeof fetch = fetch,
+): Promise<CreatedInviteResponse> {
+  const base = normalizeApiUrl(session.apiUrl);
+  return requestJson<CreatedInviteResponse>(
+    `${base}/admin/invites`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify(payload),
+    },
+    fetchFn,
+  );
+}
+
+export async function revokeAdminInvite(
+  session: CloudSession,
+  codeHash: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  const base = normalizeApiUrl(session.apiUrl);
+  await requestJson<{ codeHash: string; revoked: boolean }>(
+    `${base}/admin/invites/${encodeURIComponent(codeHash)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${session.token}` },
+    },
+    fetchFn,
+  );
+}
+
+export async function updateAdminUser(
+  session: CloudSession,
+  targetUserId: string,
+  patch: {
+    disabled?: boolean;
+    role?: CloudUserRole;
+    displayName?: string;
+    revokeSessions?: boolean;
+  },
+  fetchFn: typeof fetch = fetch,
+): Promise<AdminUserRecord> {
+  const base = normalizeApiUrl(session.apiUrl);
+  return requestJson<AdminUserRecord>(
+    `${base}/admin/users/${encodeURIComponent(targetUserId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.token}`,
+      },
+      body: JSON.stringify(patch),
+    },
+    fetchFn,
+  );
 }
 
 export async function pullCloudChunks(

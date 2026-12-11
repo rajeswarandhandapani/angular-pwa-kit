@@ -1,18 +1,33 @@
-// Shared Angular Signal service coordinating cloud auth, debounced sync, and E2EE unlock state.
+// Shared Angular Signal service coordinating multi-user cloud auth, strict local isolation, debounced sync, and E2EE unlock state.
 
 import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import {
   CloudSyncError,
   DEFAULT_SYNC_API_URL,
+  changeCloudPassword,
+  createAdminInvite,
   deleteCloudAppBackup,
+  fetchCloudMe,
   formatGreeting,
+  listAdminUsers,
   loginToCloud,
+  logoutAllCloudSessions,
   normalizeApiUrl,
   pullCloudChunks,
   pushCloudChunks,
+  reconcileLocalOwnerAction,
   refreshCloudSession,
+  registerWithInvite,
+  resetPasswordWithCode,
+  revokeAdminInvite,
+  updateAdminUser,
+  updateCloudProfile,
+  type AdminDirectoryResponse,
+  type AdminUserRecord,
   type CloudSession,
   type CloudSyncAdapter,
+  type CloudUserRole,
+  type CreatedInviteResponse,
   type OutgoingSyncChunk,
   type PulledChunk,
 } from './cloud-sync';
@@ -30,6 +45,7 @@ interface AppSyncMeta {
 const SESSION_STORAGE_KEY = 'pwa-kit-cloud-session-v1';
 const META_KEY_PREFIX = 'pwa-kit-cloud-meta:';
 const E2EE_CHECK_PREFIX = 'pwa-kit-e2ee-check:';
+const LOCAL_OWNER_PREFIX = 'pwa-kit-local-owner:';
 const DEBOUNCE_MS = 1000;
 const POLL_INTERVAL_MS = 30_000;
 const REFRESH_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
@@ -52,15 +68,22 @@ export class CloudSyncService {
   private syncingInFlight = false;
   private syncQueued = false;
   private listenersAttached = false;
+  private profileSyncedForToken: string | null = null;
 
   private readonly nowHour = signal(new Date().getHours());
 
   readonly configured = signal(false);
+  readonly switchingAccount = signal(false);
   readonly session = signal<CloudSession | null>(this.readSession());
   readonly signedIn = computed(() => this.session() !== null);
   readonly userId = computed(() => this.session()?.userId ?? null);
+  readonly displayName = computed(
+    () => this.session()?.displayName || this.session()?.userId || null,
+  );
+  readonly role = computed<CloudUserRole>(() => this.session()?.role ?? 'user');
+  readonly isAdmin = computed(() => this.role() === 'admin');
   readonly greeting = computed(() =>
-    formatGreeting(this.userId(), new Date(2000, 0, 1, this.nowHour())),
+    formatGreeting(this.displayName(), new Date(2000, 0, 1, this.nowHour())),
   );
   readonly apiUrl = signal(this.session()?.apiUrl ?? DEFAULT_SYNC_API_URL);
   readonly status = signal<CloudSyncStatus>('idle');
@@ -90,6 +113,11 @@ export class CloudSyncService {
     }
   };
 
+  private readonly onStorage = (event: StorageEvent): void => {
+    if (event.key !== SESSION_STORAGE_KEY) return;
+    void this.handleCrossTabSessionChange();
+  };
+
   constructor() {
     this.destroyRef.onDestroy(() => {
       if (this.debounceTimer) clearTimeout(this.debounceTimer);
@@ -97,12 +125,13 @@ export class CloudSyncService {
       if (this.listenersAttached && typeof window !== 'undefined' && typeof document !== 'undefined') {
         window.removeEventListener('online', this.onOnline);
         window.removeEventListener('pagehide', this.onPageHide);
+        window.removeEventListener('storage', this.onStorage);
         document.removeEventListener('visibilitychange', this.onVisibility);
       }
     });
   }
 
-  configure(adapter: CloudSyncAdapter, opts?: { apiUrl?: string }): void {
+  async configure(adapter: CloudSyncAdapter, opts?: { apiUrl?: string }): Promise<void> {
     this.adapter = adapter;
     this.configured.set(true);
     this.nowHour.set(new Date().getHours());
@@ -114,13 +143,16 @@ export class CloudSyncService {
       this.apiUrl.set(this.session()!.apiUrl);
     }
 
-    const meta = this.readMeta(adapter.appId);
-    this.lastSyncedAt.set(meta.lastSyncedAt);
-    this.hasPending.set(meta.dirtyChunks.length > 0);
     this.lastError.set(null);
     this.attachListeners();
 
     const sess = this.session();
+    const { forceFullPull } = await this.reconcileLocalOwner(sess?.userId ?? null);
+
+    const meta = this.readMeta(adapter.appId);
+    this.lastSyncedAt.set(meta.lastSyncedAt);
+    this.hasPending.set(meta.dirtyChunks.length > 0);
+
     if (!sess) {
       this.status.set('idle');
       return;
@@ -136,7 +168,7 @@ export class CloudSyncService {
       return;
     }
 
-    void this.syncNow();
+    void this.syncNow({ full: forceFullPull });
   }
 
   async signIn(
@@ -155,31 +187,189 @@ export class CloudSyncService {
 
     try {
       const nextSession = await loginToCloud(targetUrl, userId, password);
-      this.nowHour.set(new Date().getHours());
-      this.saveSession(nextSession);
-      this.apiUrl.set(nextSession.apiUrl);
-
-      if (opts?.encryptionPassphrase) {
-        this.encryptionPassphrase = opts.encryptionPassphrase;
-        this.encryptionUnlocked.set(true);
-      } else {
-        this.encryptionPassphrase = null;
-        this.encryptionUnlocked.set(false);
-      }
-
-      if (this.adapter) {
-        const meta = this.readMeta(this.adapter.appId);
-        meta.initialized = false;
-        this.writeMeta(this.adapter.appId, meta);
-        return await this.syncNow({ full: true });
-      }
-
-      this.status.set('synced');
-      return true;
+      return await this.activateSession(nextSession, opts?.encryptionPassphrase);
     } catch (err) {
       this.lastError.set(err instanceof Error ? err.message : 'Sign-in failed.');
       this.status.set('error');
       return false;
+    }
+  }
+
+  async registerAccount(params: {
+    inviteCode: string;
+    userId: string;
+    displayName?: string;
+    password: string;
+    apiUrl?: string;
+    encryptionPassphrase?: string;
+  }): Promise<boolean> {
+    if (this.requireEncryption() && !params.encryptionPassphrase?.trim()) {
+      this.lastError.set('Encryption passphrase is required for this app.');
+      this.status.set('error');
+      return false;
+    }
+
+    const targetUrl = normalizeApiUrl(params.apiUrl || this.apiUrl() || DEFAULT_SYNC_API_URL);
+    this.lastError.set(null);
+
+    try {
+      const nextSession = await registerWithInvite(targetUrl, {
+        inviteCode: params.inviteCode,
+        userId: params.userId,
+        displayName: params.displayName,
+        password: params.password,
+      });
+      return await this.activateSession(nextSession, params.encryptionPassphrase);
+    } catch (err) {
+      this.lastError.set(err instanceof Error ? err.message : 'Registration failed.');
+      this.status.set('error');
+      return false;
+    }
+  }
+
+  async resetPassword(params: {
+    code: string;
+    userId: string;
+    newPassword: string;
+    apiUrl?: string;
+    encryptionPassphrase?: string;
+  }): Promise<boolean> {
+    if (this.requireEncryption() && !params.encryptionPassphrase?.trim()) {
+      this.lastError.set('Encryption passphrase is required for this app.');
+      this.status.set('error');
+      return false;
+    }
+
+    const targetUrl = normalizeApiUrl(params.apiUrl || this.apiUrl() || DEFAULT_SYNC_API_URL);
+    this.lastError.set(null);
+
+    try {
+      const nextSession = await resetPasswordWithCode(targetUrl, {
+        code: params.code,
+        userId: params.userId,
+        newPassword: params.newPassword,
+      });
+      return await this.activateSession(nextSession, params.encryptionPassphrase);
+    } catch (err) {
+      this.lastError.set(err instanceof Error ? err.message : 'Password reset failed.');
+      this.status.set('error');
+      return false;
+    }
+  }
+
+  async updateDisplayName(displayName: string): Promise<boolean> {
+    const sess = this.session();
+    if (!sess) return false;
+    this.lastError.set(null);
+
+    try {
+      const profile = await updateCloudProfile(sess, { displayName });
+      this.saveSession({
+        ...sess,
+        displayName: profile.displayName,
+        role: profile.role,
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof CloudSyncError && err.status === 401) {
+        await this.signOut({ eraseLocal: false });
+        this.lastError.set('Session expired. Please sign in again.');
+      } else {
+        this.lastError.set(err instanceof Error ? err.message : 'Could not update display name.');
+      }
+      return false;
+    }
+  }
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<boolean> {
+    const sess = this.session();
+    if (!sess) return false;
+    this.lastError.set(null);
+
+    try {
+      const refreshed = await changeCloudPassword(sess, currentPassword, newPassword);
+      this.saveSession(refreshed);
+      this.profileSyncedForToken = refreshed.token;
+      return true;
+    } catch (err) {
+      if (err instanceof CloudSyncError && err.status === 401) {
+        this.lastError.set(err.message || 'Current password is incorrect.');
+      } else {
+        this.lastError.set(err instanceof Error ? err.message : 'Could not change password.');
+      }
+      return false;
+    }
+  }
+
+  async signOutAllDevices(): Promise<void> {
+    const sess = this.session();
+    if (sess) {
+      const online = typeof navigator === 'undefined' || navigator.onLine;
+      const unlocked = !this.requireEncryption() || Boolean(this.encryptionPassphrase);
+      if (online && unlocked && this.hasUnsyncedChanges()) {
+        await this.syncNow().catch(() => false);
+      }
+      await logoutAllCloudSessions(sess).catch(() => {});
+    }
+    await this.signOut({ eraseLocal: true, skipFlush: true });
+  }
+
+  async adminListDirectory(): Promise<AdminDirectoryResponse | null> {
+    const sess = this.session();
+    if (!sess || !this.isAdmin()) return null;
+    try {
+      return await listAdminUsers(sess);
+    } catch (err) {
+      this.handleAccountActionError(err, 'Could not load users.');
+      return null;
+    }
+  }
+
+  async adminCreateInvite(payload: {
+    purpose?: 'register' | 'reset';
+    suggestedUserId?: string;
+    displayName?: string;
+    role?: CloudUserRole;
+    expiresInHours?: number;
+  }): Promise<CreatedInviteResponse | null> {
+    const sess = this.session();
+    if (!sess || !this.isAdmin()) return null;
+    try {
+      return await createAdminInvite(sess, payload);
+    } catch (err) {
+      this.handleAccountActionError(err, 'Could not create invite code.');
+      return null;
+    }
+  }
+
+  async adminRevokeInvite(codeHash: string): Promise<boolean> {
+    const sess = this.session();
+    if (!sess || !this.isAdmin()) return false;
+    try {
+      await revokeAdminInvite(sess, codeHash);
+      return true;
+    } catch (err) {
+      this.handleAccountActionError(err, 'Could not revoke invite.');
+      return false;
+    }
+  }
+
+  async adminUpdateUser(
+    targetUserId: string,
+    patch: {
+      disabled?: boolean;
+      role?: CloudUserRole;
+      displayName?: string;
+      revokeSessions?: boolean;
+    },
+  ): Promise<AdminUserRecord | null> {
+    const sess = this.session();
+    if (!sess || !this.isAdmin()) return null;
+    try {
+      return await updateAdminUser(sess, targetUserId, patch);
+    } catch (err) {
+      this.handleAccountActionError(err, 'Could not update user.');
+      return null;
     }
   }
 
@@ -223,7 +413,7 @@ export class CloudSyncService {
     return this.readMeta(this.adapter.appId).dirtyChunks.length > 0;
   }
 
-  async signOut(opts: { eraseLocal?: boolean } = {}): Promise<void> {
+  async signOut(opts: { eraseLocal?: boolean; skipFlush?: boolean } = {}): Promise<void> {
     const eraseLocal = opts.eraseLocal ?? true;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -233,16 +423,21 @@ export class CloudSyncService {
 
     const online = typeof navigator === 'undefined' || navigator.onLine;
     const unlocked = !this.requireEncryption() || Boolean(this.encryptionPassphrase);
-    if (eraseLocal && this.signedIn() && online && unlocked && this.hasUnsyncedChanges()) {
+    if (!opts.skipFlush && eraseLocal && this.signedIn() && online && unlocked && this.hasUnsyncedChanges()) {
       await this.syncNow().catch(() => false);
     }
 
     this.clearSession();
+    this.profileSyncedForToken = null;
     this.encryptionPassphrase = null;
     this.encryptionUnlocked.set(false);
+
     if (this.adapter) {
-      this.clearMeta(this.adapter.appId);
-      this.clearE2eeCheck(this.adapter.appId);
+      if (eraseLocal) {
+        this.clearMeta(this.adapter.appId);
+        this.clearE2eeCheck(this.adapter.appId);
+        this.clearLocalOwner(this.adapter.appId);
+      }
     }
     this.hasPending.set(false);
     this.lastSyncedAt.set(null);
@@ -319,6 +514,23 @@ export class CloudSyncService {
         try {
           activeSession = await refreshCloudSession(activeSession);
           this.saveSession(activeSession);
+          this.profileSyncedForToken = activeSession.token;
+        } catch (err) {
+          if (err instanceof CloudSyncError && err.status === 401) throw err;
+        }
+      } else if (
+        this.profileSyncedForToken !== activeSession.token &&
+        (!activeSession.displayName || !activeSession.role || opts?.full)
+      ) {
+        try {
+          const me = await fetchCloudMe(activeSession);
+          activeSession = {
+            ...activeSession,
+            displayName: me.displayName,
+            role: me.role,
+          };
+          this.saveSession(activeSession);
+          this.profileSyncedForToken = activeSession.token;
         } catch (err) {
           if (err instanceof CloudSyncError && err.status === 401) throw err;
         }
@@ -438,6 +650,7 @@ export class CloudSyncService {
         : latestMeta.dirtyChunks.filter(id => !pushedSet.has(id));
       const nextIso = new Date().toISOString();
 
+      this.writeLocalOwner(appId, activeSession.userId);
       this.writeMeta(appId, {
         cursor: Math.max(pulled.cursor, pushServerTime, latestMeta.cursor),
         lastSyncedAt: nextIso,
@@ -457,7 +670,7 @@ export class CloudSyncService {
       return true;
     } catch (err) {
       if (err instanceof CloudSyncError && err.status === 401) {
-        await this.signOut({ eraseLocal: false });
+        await this.signOut({ eraseLocal: false, skipFlush: true });
         this.lastError.set('Session expired. Please sign in again.');
         this.status.set('error');
         return false;
@@ -494,13 +707,133 @@ export class CloudSyncService {
       return true;
     } catch (err) {
       if (err instanceof CloudSyncError && err.status === 401) {
-        await this.signOut({ eraseLocal: false });
+        await this.signOut({ eraseLocal: false, skipFlush: true });
         this.lastError.set('Session expired. Please sign in again.');
       } else {
         this.lastError.set(err instanceof Error ? err.message : 'Could not delete cloud backup.');
       }
       this.status.set('error');
       return false;
+    }
+  }
+
+  private async activateSession(
+    nextSession: CloudSession,
+    encryptionPassphrase?: string,
+  ): Promise<boolean> {
+    this.nowHour.set(new Date().getHours());
+    this.apiUrl.set(nextSession.apiUrl);
+
+    if (encryptionPassphrase) {
+      this.encryptionPassphrase = encryptionPassphrase;
+      this.encryptionUnlocked.set(true);
+    } else {
+      this.encryptionPassphrase = null;
+      this.encryptionUnlocked.set(false);
+    }
+
+    if (this.adapter) {
+      this.status.set('syncing');
+      await this.reconcileLocalOwner(nextSession.userId);
+      const meta = this.readMeta(this.adapter.appId);
+      meta.initialized = false;
+      this.writeMeta(this.adapter.appId, meta);
+      this.saveSession(nextSession);
+      this.profileSyncedForToken = nextSession.token;
+      return await this.syncNow({ full: true });
+    }
+
+    this.saveSession(nextSession);
+    this.profileSyncedForToken = nextSession.token;
+    this.status.set('synced');
+    return true;
+  }
+
+  private async reconcileLocalOwner(sessionUserId: string | null): Promise<{ forceFullPull: boolean }> {
+    if (!this.adapter) return { forceFullPull: false };
+    const appId = this.adapter.appId;
+    const meta = this.readMeta(appId);
+    const decision = reconcileLocalOwnerAction({
+      sessionUserId,
+      localOwner: this.readLocalOwner(appId),
+      metaInitialized: meta.initialized,
+      allowAnonymousMerge: Boolean(this.adapter.allowAnonymousMerge),
+    });
+
+    if (decision.clearLocal) {
+      this.switchingAccount.set(true);
+      try {
+        this.clearMeta(appId);
+        this.clearE2eeCheck(appId);
+        this.hasPending.set(false);
+        this.lastSyncedAt.set(null);
+        if (this.adapter.clearLocalData) {
+          await this.adapter.clearLocalData();
+        }
+      } finally {
+        this.switchingAccount.set(false);
+      }
+    }
+
+    if (decision.nextOwner) {
+      this.writeLocalOwner(appId, decision.nextOwner);
+    } else {
+      this.clearLocalOwner(appId);
+    }
+
+    return { forceFullPull: decision.forceFullPull };
+  }
+
+  private async handleCrossTabSessionChange(): Promise<void> {
+    const prevUser = this.session()?.userId ?? null;
+    const nextSession = this.readSession();
+    const nextUser = nextSession?.userId ?? null;
+
+    this.session.set(nextSession);
+    if (nextSession?.apiUrl) {
+      this.apiUrl.set(nextSession.apiUrl);
+    }
+
+    if (prevUser === nextUser) {
+      return;
+    }
+
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    this.syncQueued = false;
+    this.profileSyncedForToken = null;
+    this.encryptionPassphrase = null;
+    this.encryptionUnlocked.set(false);
+    this.lastError.set(null);
+
+    const { forceFullPull } = await this.reconcileLocalOwner(nextUser);
+
+    if (!nextSession) {
+      this.status.set('idle');
+      return;
+    }
+
+    if (this.requireEncryption()) {
+      this.status.set('locked');
+      return;
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      this.status.set('offline');
+      return;
+    }
+
+    void this.syncNow({ full: forceFullPull || true });
+  }
+
+  private handleAccountActionError(err: unknown, fallback: string): void {
+    if (err instanceof CloudSyncError && err.status === 401) {
+      void this.signOut({ eraseLocal: false, skipFlush: true });
+      this.lastError.set('Session expired. Please sign in again.');
+    } else {
+      this.lastError.set(err instanceof Error ? err.message : fallback);
     }
   }
 
@@ -511,6 +844,7 @@ export class CloudSyncService {
     this.listenersAttached = true;
     window.addEventListener('online', this.onOnline);
     window.addEventListener('pagehide', this.onPageHide);
+    window.addEventListener('storage', this.onStorage);
     document.addEventListener('visibilitychange', this.onVisibility);
     this.pollTimer = setInterval(() => {
       if (!this.signedIn() || !this.adapter || this.syncingInFlight) return;
@@ -558,6 +892,26 @@ export class CloudSyncService {
     this.session.set(null);
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch { }
+  }
+
+  private readLocalOwner(appId: string): string | null {
+    try {
+      return localStorage.getItem(`${LOCAL_OWNER_PREFIX}${appId}`);
+    } catch {
+      return null;
+    }
+  }
+
+  private writeLocalOwner(appId: string, userId: string): void {
+    try {
+      localStorage.setItem(`${LOCAL_OWNER_PREFIX}${appId}`, userId.trim().toLowerCase());
+    } catch { }
+  }
+
+  private clearLocalOwner(appId: string): void {
+    try {
+      localStorage.removeItem(`${LOCAL_OWNER_PREFIX}${appId}`);
     } catch { }
   }
 

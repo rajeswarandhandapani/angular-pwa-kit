@@ -98,7 +98,11 @@ export interface KitNavItem {
       </div>
     </header>
     <main id="main" class="app-main">
-      @if (requireAuth() && (!sync.signedIn() || sync.status() === 'locked')) {
+      @if (sync.switchingAccount()) {
+        <section class="max-w-md w-full mx-auto pt-8 text-center" data-testid="account-switching">
+          <p class="text-sm opacity-75 m-0">Switching account…</p>
+        </section>
+      } @else if (requireAuth() && (!sync.signedIn() || sync.status() === 'locked')) {
         <section class="max-w-md w-full mx-auto pt-4 flex flex-col gap-3" data-testid="auth-gate">
           <div class="text-center flex flex-col gap-1">
             <h1 class="text-2xl font-bold tracking-tight m-0">{{ brand() }}</h1>
