@@ -1055,8 +1055,14 @@ async function handlePushChunks(
     });
   }
 
-  const serverTime = Date.now();
+  let serverTime = Date.now();
   if (incoming.length > 0) {
+    const maxRow = await env.DB.prepare(
+      'SELECT MAX(updated_at) AS max_updated_at FROM sync_chunks WHERE user_id = ? AND app_id = ?',
+    )
+      .bind(userId, appId)
+      .first<{ max_updated_at: number | null }>();
+    serverTime = Math.max(serverTime, (maxRow?.max_updated_at ?? 0) + 1);
     const stmt = env.DB.prepare(
       `INSERT INTO sync_chunks (user_id, app_id, chunk_id, payload, encrypted, updated_at, deleted)
        VALUES (?, ?, ?, ?, ?, ?, ?)

@@ -40,6 +40,16 @@ function createMockD1() {
           }
           return { cnt };
         }
+        if (normalizedSql.startsWith('SELECT MAX(updated_at) AS max_updated_at FROM sync_chunks')) {
+          const [userId, appId] = params;
+          let max = null;
+          for (const row of chunks.values()) {
+            if (row.user_id === userId && row.app_id === appId) {
+              max = max === null ? row.updated_at : Math.max(max, row.updated_at);
+            }
+          }
+          return { max_updated_at: max };
+        }
         if (normalizedSql.startsWith('SELECT code_hash, purpose, suggested_user_id')) {
           const inv = invites.get(params[0]);
           return inv ? { ...inv } : null;
@@ -697,4 +707,60 @@ test('worker: rate-limits repeated failed logins', async () => {
   );
   assert.equal(blocked.status, 429);
   assert.ok(Number(blocked.headers.get('Retry-After')) > 0);
+});
+
+test('worker: assigns strictly monotonic updated_at across back-to-back pushes in the same millisecond', async () => {
+  const env = await createTestEnv();
+  const proof = await deriveClientAuthProof('alex', 'correct-horse-battery-staple');
+  const loginRes = await worker.fetch(
+    new Request('https://sync.example.workers.dev/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: 'alex', authProof: proof }),
+    }),
+    env,
+  );
+  assert.equal(loginRes.status, 200);
+  const { token } = await loginRes.json();
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+  };
+
+  const push1 = await (
+    await worker.fetch(
+      new Request('https://sync.example.workers.dev/sync/daily-planner/chunks', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ chunks: [{ chunkId: 'tasks-2026-12', payload: '{"a":1}' }] }),
+      }),
+      env,
+    )
+  ).json();
+
+  const push2 = await (
+    await worker.fetch(
+      new Request('https://sync.example.workers.dev/sync/daily-planner/chunks', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ chunks: [{ chunkId: 'days-2026-12', payload: '{"b":2}' }] }),
+      }),
+      env,
+    )
+  ).json();
+
+  assert.ok(push2.serverTime > push1.serverTime, 'second push must get a strictly higher timestamp');
+
+  const pullAfterFirst = await (
+    await worker.fetch(
+      new Request(`https://sync.example.workers.dev/sync/daily-planner/chunks?since=${push1.serverTime}`, {
+        headers,
+      }),
+      env,
+    )
+  ).json();
+  assert.deepEqual(
+    pullAfterFirst.chunks.map(c => c.chunkId),
+    ['days-2026-12'],
+  );
 });

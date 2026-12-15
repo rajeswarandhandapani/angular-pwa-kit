@@ -110,6 +110,7 @@ export interface CloudSyncAdapter {
   exportChunks: (chunkIds?: string[]) => Promise<ExportedChunk[]>;
   mergeChunks: (chunks: PulledChunk[]) => Promise<string[]>;
   clearLocalData?: () => Promise<void>;
+  onSyncSettled?: (result: { ok: boolean; pulledCount: number }) => Promise<void> | void;
 }
 
 export interface LocalOwnerDecision {
@@ -565,4 +566,58 @@ export function mergeRecordMap<T extends TimestampedRecord>(
   }
 
   return { merged, localWins, changed };
+}
+
+/**
+ * Computes the next pull cursor without advancing past unpulled remote writes.
+ * Never uses push/pull serverTime, which could skip concurrent chunks from other devices.
+ */
+export function computeNextSyncCursor(input: {
+  previousCursor: number;
+  pulledCursor: number;
+  fullPull: boolean;
+}): number {
+  const pulled = Math.max(0, Math.floor(input.pulledCursor || 0));
+  if (input.fullPull) return pulled;
+  const prev = Math.max(0, Math.floor(input.previousCursor || 0));
+  return Math.max(prev, pulled);
+}
+
+/**
+ * Avoids re-uploading unchanged chunks that were just pulled from the server on a full pull.
+ * Local-only chunks (missing remotely) and chunks with local edits/wins are still pushed.
+ */
+export function filterChunksToPush(input: {
+  exported: ExportedChunk[];
+  fullPull: boolean;
+  pulledChunkIds: ReadonlySet<string>;
+  mustPushChunkIds: ReadonlySet<string>;
+}): ExportedChunk[] {
+  if (!input.fullPull) return input.exported;
+  return input.exported.filter(
+    chunk => !input.pulledChunkIds.has(chunk.chunkId) || input.mustPushChunkIds.has(chunk.chunkId),
+  );
+}
+
+/**
+ * Retains dirty chunks that were modified again after exportChunks() started or were not part
+ * of this push attempt, preventing edits made while a sync is in flight from being silently dropped.
+ */
+export function computeRemainingDirtyChunks(input: {
+  latestDirtyChunks: readonly string[];
+  attemptedChunkIds: ReadonlySet<string>;
+  pushedChunkIds: ReadonlySet<string>;
+  dirtySeqByChunk: ReadonlyMap<string, number>;
+  exportStartSeq: number;
+}): string[] {
+  const remaining: string[] = [];
+  for (const id of input.latestDirtyChunks) {
+    const seq = input.dirtySeqByChunk.get(id) ?? 0;
+    const dirtiedAfterExport = seq > input.exportStartSeq;
+    const handled = input.pushedChunkIds.has(id) || input.attemptedChunkIds.has(id);
+    if (dirtiedAfterExport || !handled) {
+      remaining.push(id);
+    }
+  }
+  return remaining;
 }

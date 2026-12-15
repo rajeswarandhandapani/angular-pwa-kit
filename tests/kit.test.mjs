@@ -12,8 +12,11 @@ import { barPath, niceScale } from '../kit/chart-kit.ts';
 import { decryptJson, deriveAuthProof, encryptJson } from '../kit/crypto.ts';
 import {
   changeCloudPassword,
+  computeNextSyncCursor,
+  computeRemainingDirtyChunks,
   createAdminInvite,
   deleteCloudAppBackup,
+  filterChunksToPush,
   formatGreeting,
   listAdminUsers,
   loginToCloud,
@@ -393,5 +396,71 @@ describe('kit/cloud-sync.ts', () => {
     );
 
     assert.deepEqual(keepalives, [true, false]);
+  });
+
+  it('advances pull cursor only from pulled chunks (never push/pull serverTime) and resets on fullPull', () => {
+    // Incremental no-op pull: cursor stays at previousCursor
+    assert.equal(
+      computeNextSyncCursor({ previousCursor: 1000, pulledCursor: 1000, fullPull: false }),
+      1000,
+    );
+    // Incremental pull with newer chunk: advances to pulledCursor
+    assert.equal(
+      computeNextSyncCursor({ previousCursor: 1000, pulledCursor: 1500, fullPull: false }),
+      1500,
+    );
+    // Full pull resets to server max updatedAt (even if previousCursor was stale/higher)
+    assert.equal(
+      computeNextSyncCursor({ previousCursor: 5000, pulledCursor: 2000, fullPull: true }),
+      2000,
+    );
+    assert.equal(
+      computeNextSyncCursor({ previousCursor: 5000, pulledCursor: 0, fullPull: true }),
+      0,
+    );
+  });
+
+  it('filters fullPull exports so unchanged pulled chunks are not re-uploaded', () => {
+    const exported = [
+      { chunkId: 'tasks-2026-11', data: { localOnly: true } },
+      { chunkId: 'tasks-2026-12', data: { localWin: true } },
+      { chunkId: 'settings', data: { unchanged: true } },
+    ];
+    const filtered = filterChunksToPush({
+      exported,
+      fullPull: true,
+      pulledChunkIds: new Set(['tasks-2026-12', 'settings']),
+      mustPushChunkIds: new Set(['tasks-2026-12']),
+    });
+    assert.deepEqual(
+      filtered.map(c => c.chunkId),
+      ['tasks-2026-11', 'tasks-2026-12'],
+    );
+
+    // Fresh empty device signing in: all exported chunks exist remotely and none have local wins
+    assert.deepEqual(
+      filterChunksToPush({
+        exported: [{ chunkId: 'settings', data: {} }],
+        fullPull: true,
+        pulledChunkIds: new Set(['settings']),
+        mustPushChunkIds: new Set(),
+      }),
+      [],
+    );
+  });
+
+  it('preserves dirtyChunks edited while a sync export/push is in flight', () => {
+    const remaining = computeRemainingDirtyChunks({
+      latestDirtyChunks: ['tasks-2026-12', 'days-2026-12', 'plans'],
+      attemptedChunkIds: new Set(['tasks-2026-12', 'days-2026-12']),
+      pushedChunkIds: new Set(['tasks-2026-12', 'days-2026-12']),
+      dirtySeqByChunk: new Map([
+        ['tasks-2026-12', 4], // edited again AFTER exportStartSeq=2
+        ['days-2026-12', 2], // edited at/before exportStartSeq=2 -> cleared
+        ['plans', 3], // newly dirtied during push -> kept
+      ]),
+      exportStartSeq: 2,
+    });
+    assert.deepEqual(remaining, ['tasks-2026-12', 'plans']);
   });
 });
