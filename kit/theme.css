@@ -2,26 +2,117 @@
 
 @import "tailwindcss";
 @plugin "daisyui" {
-  themes: nord --default, dim --prefersdark, light, dark, corporate, emerald, winter, sunset;
+  themes: false;
+}
+
+/* Each app sets --app-accent and --app-accent-dark in its own styles.css; everything else is shared. */
+@plugin "daisyui/theme" {
+  name: "light"; default: true; prefersdark: false; color-scheme: light;
+  --color-base-100: #ffffff;            /* cards, bars, fields */
+  --color-base-200: #f5f5f3;            /* page */
+  --color-base-300: #dfdfdb;            /* lines, empty tracks */
+  --color-base-content: #1a1c1e;
+  --color-primary: var(--app-accent, #2f55d4);
+  --color-primary-content: #ffffff;
+  --color-secondary: #5b5f63;  --color-secondary-content: #ffffff;
+  --color-accent: var(--app-accent, #2f55d4);  --color-accent-content: #ffffff;
+  --color-neutral: #1a1c1e;    --color-neutral-content: #ffffff;
+  --color-info: #0b6b86;       --color-info-content: #ffffff;
+  --color-success: #1d7044;    --color-success-content: #ffffff;
+  --color-warning: #8a5a00;    --color-warning-content: #ffffff;
+  --color-error: #b3261e;      --color-error-content: #ffffff;
+  --radius-selector: 0.5rem; --radius-field: 0.625rem; --radius-box: 1rem;
+  --size-selector: 0.25rem;  --size-field: 0.275rem;   /* default control = 44px */
+  --border: 1px; --depth: 0; --noise: 0;
+}
+
+@plugin "daisyui/theme" {
+  name: "dark"; default: false; prefersdark: true; color-scheme: dark;
+  --color-base-100: #222528;
+  --color-base-200: #17191b;
+  --color-base-300: #3a3e42;
+  --color-base-content: #f1f2f2;
+  --color-primary: var(--app-accent-dark, #a9bbff);
+  --color-primary-content: #17191b;
+  --color-secondary: #b0b5ba;  --color-secondary-content: #17191b;
+  --color-accent: var(--app-accent-dark, #a9bbff);  --color-accent-content: #17191b;
+  --color-neutral: #f1f2f2;    --color-neutral-content: #17191b;
+  --color-info: #86d6ee;       --color-info-content: #17191b;
+  --color-success: #8bd9a8;    --color-success-content: #17191b;
+  --color-warning: #f2c46d;    --color-warning-content: #17191b;
+  --color-error: #ffb4ab;      --color-error-content: #17191b;
+  --radius-selector: 0.5rem; --radius-field: 0.625rem; --radius-box: 1rem;
+  --size-selector: 0.25rem;  --size-field: 0.275rem;
+  --border: 1px; --depth: 0; --noise: 0;
+}
+
+@theme {
+  --font-sans: "Anek Latin", "Anek Tamil", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-base: 1.0625rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.5rem;
 }
 
 :root {
+  --page-gutter: 16px;
+  --page-gap: 16px;
+  --nav-w: 0px; /* left rail or sidebar */
+  --nav-h: 0px; /* bottom tabs, without the safe area */
   --grid: color-mix(in oklab, var(--color-base-content) 14%, transparent);
+}
+
+@media (min-width: 640px) {
+  :root { --page-gutter: 24px; --page-gap: 20px; }
+}
+
+@media (min-width: 1024px) {
+  :root { --page-gutter: 32px; --page-gap: 24px; }
 }
 
 html {
   -webkit-text-size-adjust: 100%;
+  background: var(--color-base-200);
 }
 
 body {
   margin: 0;
   background: var(--color-base-200);
   color: var(--color-base-content);
-  padding-bottom: calc(130px + env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--nav-h) + 88px + env(safe-area-inset-bottom));
+  font-variant-numeric: tabular-nums;
 }
 
 [hidden] {
   display: none !important;
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* Every control is easy to tap, whatever size class it uses. */
+.btn {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  max-width: 100%;
+}
+
+.btn-xs,
+.btn-sm {
+  font-size: var(--text-sm);
+}
+
+.badge {
+  font-size: 0.8125rem;
+}
+
+.card {
+  box-shadow: none;
 }
 
 .app-header {
@@ -34,9 +125,9 @@ body {
 }
 
 .app-header-inner {
-  max-width: 680px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 8px 16px;
+  padding: 4px var(--page-gutter);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -45,12 +136,223 @@ body {
 }
 
 .app-main {
-  max-width: 680px;
+  max-width: 1120px;
   margin: 0 auto;
-  padding: 16px;
+  padding: var(--page-gutter);
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--page-gap);
+}
+
+/* The empty outlet would otherwise count as a row and add a gap above the page. */
+.app-main > router-outlet { display: none; }
+
+/* Page widths: put one of these on a page component's host. The default is 1120px. */
+.app-main:has(> .page-reading) { max-width: 720px; }
+.app-main:has(> .page-wide) { max-width: 1400px; }
+
+@layer base {
+  /* The gap on .app-main only reaches the page element, so pass it on to the page's own cards. */
+  .app-main > :not(router-outlet) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--page-gap);
+  }
+}
+
+/* Main column plus a 320px side column on desktop. Mark the side block with .page-side. */
+@media (min-width: 1024px) {
+  .app-main > .page-cols:has(> .page-side) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    align-items: start;
+  }
+  .page-cols > * { grid-column: 1; }
+  .page-cols > .page-side { grid-column: 2; grid-row: 1 / span 5; }
+}
+
+/* The one filled panel on a page: the fact the app was opened for. */
+.lead-panel {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  border-radius: var(--radius-box);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lead-panel .lead-figure {
+  font-size: var(--text-3xl);
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.lead-panel progress {
+  color: inherit;
+  background: color-mix(in oklab, currentColor 28%, transparent);
+  margin-block: 8px 4px;
+}
+
+/* ---------- Navigation: bottom tabs, then a rail (640px), then a sidebar (1024px) ---------- */
+
+kit-app-shell {
+  display: block;
+  padding-left: var(--nav-w);
+}
+
+.app-brand {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.app-account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.app-greeting {
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 48px;
+  border-radius: 12px;
+  color: color-mix(in oklab, var(--color-base-content) 72%, var(--color-base-100));
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.app-tab svg {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.app-tab > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-tab[aria-current=page] {
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+@media (hover: hover) {
+  .app-tab:hover { background: var(--color-base-200); }
+}
+
+@media (max-width: 639.98px) {
+  body:has(kit-app-shell.has-nav) { --nav-h: 64px; }
+
+  .has-nav > .app-header { position: static; }
+
+  .app-nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 20;
+    display: flex;
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    background: var(--color-base-100);
+    border-top: 1px solid var(--color-base-300);
+  }
+
+  .app-tab {
+    flex: 1 1 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+@media (min-width: 640px) {
+  body:has(kit-app-shell.has-nav) { --nav-w: calc(96px + env(safe-area-inset-left)); }
+
+  .has-nav > .app-header {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: var(--nav-w);
+    padding-left: env(safe-area-inset-left);
+    border-bottom: 0;
+    border-right: 1px solid var(--color-base-300);
+    overflow-y: auto;
+  }
+
+  .has-nav .app-header-inner {
+    min-height: 100%;
+    padding: 20px 8px;
+    flex-flow: column nowrap;
+    align-items: stretch;
+    justify-content: flex-start;
+  }
+
+  .has-nav .app-brand,
+  .has-nav .app-greeting { display: none; }
+
+  .app-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .app-tab {
+    flex-direction: column;
+    gap: 2px;
+    min-height: 60px;
+  }
+
+  .app-tab[aria-current=page] {
+    background: color-mix(in oklab, var(--color-primary) 13%, var(--color-base-100));
+  }
+
+  .has-nav .app-account {
+    flex-direction: column;
+    margin: auto 0 0;
+  }
+}
+
+@media (min-width: 1024px) {
+  body:has(kit-app-shell.has-nav) { --nav-w: calc(232px + env(safe-area-inset-left)); }
+
+  .has-nav .app-header-inner { padding: 24px 14px; }
+
+  .has-nav .app-brand {
+    display: block;
+    font-size: var(--text-xl);
+    padding: 0 12px 12px;
+  }
+
+  .has-nav .app-greeting { display: block; max-width: 100%; }
+
+  .app-tab {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: 48px;
+    padding: 0 12px;
+    font-size: var(--text-base);
+  }
+
+  .has-nav .app-account { align-items: flex-start; padding-left: 12px; }
+  .has-nav .app-account .btn { margin-left: -8px; }
 }
 
 .cell {
@@ -61,7 +363,7 @@ body {
   border-radius: 0.45rem;
   background: var(--color-base-300);
   color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
-  font-size: .78rem;
+  font-size: .8125rem;
   font-weight: 700;
   display: grid;
   place-items: center;
@@ -102,7 +404,7 @@ body {
 
 .axis {
   fill: color-mix(in oklab, var(--color-base-content) 68%, transparent);
-  font-size: 11px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -144,10 +446,10 @@ body {
 
 .timer-bar {
   position: fixed;
-  left: 50%;
+  left: calc(50% + var(--nav-w) / 2);
   transform: translateX(-50%);
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  width: min(calc(100% - 24px), 520px);
+  bottom: calc(var(--nav-h) + 12px + env(safe-area-inset-bottom));
+  width: min(calc(100% - var(--nav-w) - 24px), 520px);
   background: var(--color-base-100);
   color: var(--color-base-content);
   border: 1px solid var(--color-base-300);
@@ -194,8 +496,8 @@ body {
 
 #toast {
   position: fixed;
-  left: 50%;
-  bottom: calc(76px + env(safe-area-inset-bottom));
+  left: calc(50% + var(--nav-w) / 2);
+  bottom: calc(var(--nav-h) + 92px + env(safe-area-inset-bottom));
   transform: translate(-50%, 16px);
   background: var(--color-neutral);
   color: var(--color-neutral-content);
@@ -218,14 +520,9 @@ body {
   pointer-events: auto;
 }
 
-@media (max-width: 440px) {
-  .app-header-inner {
-    padding: 8px 10px;
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-  .app-nav {
-    width: 100%;
-    justify-content: space-between;
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

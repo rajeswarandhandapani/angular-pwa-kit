@@ -1,6 +1,6 @@
-// Reusable PWA app shell with sticky header, router navigation tabs, auth controls, timer bar, toast, and confirm modal.
+// Reusable PWA app shell: bottom tabs, rail or sidebar navigation (see theme.css), auth controls, timer bar, toast, and confirm modal.
 
-import { ChangeDetectionStrategy, Component, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
 import { Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { CloudSyncCardComponent } from './cloud-sync-card.component';
 import { CloudSyncService } from './cloud-sync.service';
@@ -10,9 +10,28 @@ import { TimerBarComponent } from './timer-bar.component';
 import { ToastComponent } from './toast.component';
 import { ToastService } from './toast.service';
 
+/** Outline icons drawn in a 24 × 24 box. */
+export const KIT_ICONS = {
+  today: 'M6 5h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM4 10h16M8 3v4M16 3v4',
+  overview: 'M4 11l8-7 8 7v9H4zM10 20v-6h4v6',
+  progress: 'M5 20v-7M12 20V5M19 20v-11',
+  plan: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  book: 'M12 6c-2-2-5-2-8-2v14c3 0 6 0 8 2c2-2 5-2 8-2V4c-3 0-6 0-8 2zM12 6v14',
+  cards: 'M4 8h12v12H4zM8 8V4h12v12h-4',
+  quiz: 'M12 21a9 9 0 1 0 0-18a9 9 0 0 0 0 18zM9 12l2 2 4-4',
+  list: 'M4 7h16M4 12h16M4 17h10',
+  import: 'M12 4v11M8 11l4 4 4-4M5 20h14',
+  tag: 'M4 4h8l8 8-8 8-8-8zM8 8h.01',
+  settings:
+    'M4 7h9M19 7h1M4 17h1M11 17h9M13.4 7a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0M5.4 17a2.6 2.6 0 1 0 5.2 0a2.6 2.6 0 1 0-5.2 0',
+} as const;
+
+export type KitIcon = keyof typeof KIT_ICONS;
+
 export interface KitNavItem {
   label: string;
   path: string;
+  icon?: KitIcon;
   exact?: boolean;
 }
 
@@ -28,65 +47,62 @@ export interface KitNavItem {
     ToastComponent,
     ConfirmDialogComponent,
   ],
+  host: { '[class.has-nav]': 'hasNav()' },
   template: `
     <header class="app-header">
       <div class="app-header-inner">
-        <span class="font-bold tracking-tight whitespace-nowrap order-1">{{ brand() }}</span>
+        <span class="app-brand">{{ brand() }}</span>
 
-        @if (!requireAuth() || (sync.signedIn() && sync.status() !== 'locked')) {
-          <nav aria-label="Main" class="app-nav flex gap-1 overflow-x-auto order-3 sm:order-2 w-full sm:w-auto">
+        @if (hasNav()) {
+          <nav aria-label="Main" class="app-nav">
             @for (item of navItems(); track item.path) {
               <button
                 type="button"
+                class="app-tab"
                 [routerLink]="item.path"
                 routerLinkActive
                 #rla="routerLinkActive"
                 [routerLinkActiveOptions]="{ exact: !!item.exact }"
                 [attr.aria-current]="rla.isActive ? 'page' : null"
-                class="btn btn-ghost btn-sm min-h-10 whitespace-nowrap font-normal"
-                [class.btn-active]="rla.isActive"
-                [class.font-semibold]="rla.isActive"
               >
-                {{ item.label }}
+                @if (item.icon) {
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path [attr.d]="icons[item.icon]" /></svg>
+                }
+                <span>{{ item.label }}</span>
               </button>
             }
           </nav>
         }
 
         @if (sync.configured()) {
-          <div class="flex items-center gap-1.5 sm:gap-2 ml-auto order-2 sm:order-3 min-w-0">
+          <div class="app-account">
             @if (sync.signedIn()) {
               @if (sync.status() === 'offline' || sync.status() === 'error' || sync.status() === 'locked') {
                 <button
                   type="button"
-                  class="btn btn-ghost btn-xs px-1.5 min-h-8 gap-1 font-normal"
+                  class="btn btn-ghost btn-sm px-2 gap-1.5 font-normal"
                   data-testid="nav-sync-status"
                   [attr.title]="statusTooltip()"
                   (click)="onStatusClick()"
                 >
                   <span class="w-2 h-2 rounded-full flex-none" [class]="statusDotClass()"></span>
-                  <span class="text-xs">{{ statusLabel() }}</span>
+                  <span>{{ statusLabel() }}</span>
                 </button>
               }
-              <span
-                class="text-xs sm:text-sm font-medium opacity-85 truncate max-w-[155px] sm:max-w-none"
-                data-testid="nav-greeting"
-              >
-                {{ sync.greeting() }}
-              </span>
+              <span class="app-greeting" data-testid="nav-greeting">{{ sync.greeting() }}</span>
               <button
                 type="button"
-                class="btn btn-ghost btn-xs sm:btn-sm min-h-9 whitespace-nowrap"
+                class="btn btn-ghost btn-sm px-2 whitespace-nowrap"
                 data-testid="nav-logout-btn"
                 [disabled]="loggingOut()"
                 (click)="onLogoutClick()"
               >
-                {{ loggingOut() ? 'Signing out…' : 'Logout' }}
+                {{ loggingOut() ? 'Signing out…' : 'Sign out' }}
               </button>
             } @else {
               <button
                 type="button"
-                class="btn btn-primary btn-xs sm:btn-sm min-h-9 whitespace-nowrap"
+                class="btn btn-primary btn-sm whitespace-nowrap"
                 data-testid="nav-login-btn"
                 (click)="onLoginClick()"
               >
@@ -131,7 +147,15 @@ export class AppShellComponent {
   private readonly toast = inject(ToastService);
   private readonly router = inject(Router);
 
+  readonly icons = KIT_ICONS;
   readonly loggingOut = signal(false);
+
+  /** Navigation stays hidden until a sign-in-only app is unlocked. */
+  readonly hasNav = computed(
+    () =>
+      this.navItems().length > 0 &&
+      (!this.requireAuth() || (this.sync.signedIn() && this.sync.status() !== 'locked')),
+  );
 
   statusLabel(): string {
     switch (this.sync.status()) {

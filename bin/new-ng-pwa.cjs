@@ -12,6 +12,11 @@ const KIT_PKG = JSON.parse(fs.readFileSync(path.join(KIT_ROOT, 'package.json'), 
 
 const ALL_MODULES = [
   'theme.css',
+  'fonts.css',
+  'fonts/anek-latin.woff2',
+  'fonts/anek-latin-ext.woff2',
+  'fonts/anek-tamil.woff2',
+  'fonts/OFL.txt',
   'dates.ts',
   'ics.ts',
   'idb.ts',
@@ -95,7 +100,7 @@ function wireAngularPwa(argv = process.argv.slice(2)) {
 
   const stylesPath = path.join(outDir, 'src', 'styles.css');
   if (fs.existsSync(path.dirname(stylesPath)) && !fs.existsSync(stylesPath)) {
-    fs.writeFileSync(stylesPath, '@import "./app/kit/theme.css";\n');
+    fs.writeFileSync(stylesPath, '@import "./app/kit/fonts.css";\n@import "./app/kit/theme.css";\n');
   }
 }
 
