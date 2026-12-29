@@ -86,9 +86,15 @@
   :root { --page-gutter: 32px; --page-gap: 20px; }
 }
 
-/* Computers with a mouse get compact controls. Touch screens of any size keep 44px. */
+/* With a mouse, controls are small and the space goes to the content. Touch screens of any size keep 44px. */
 @media (min-width: 1024px) and (pointer: fine) {
-  :root { --tap: 2.25rem; --field-text: 0.875rem; }
+  :root {
+    --page-gutter: 16px;
+    --page-gap: 14px;
+    --text-xs: 0.75rem;
+    --field-text: 0.75rem;
+    --tap: 1.5rem;
+  }
 }
 
 html {
@@ -146,6 +152,21 @@ body {
 
 .badge {
   font-size: 0.8125rem;
+}
+
+/* With a mouse, each button keeps the size its own classes ask for (btn-xs 24px, btn-sm 32px, btn 40px). */
+@media (min-width: 1024px) and (pointer: fine) {
+  .btn {
+    height: revert-layer;
+    min-height: revert-layer;
+    min-width: revert-layer;
+  }
+
+  .btn-xs,
+  .btn-sm,
+  .badge {
+    font-size: revert-layer;
+  }
 }
 
 .card {
@@ -413,6 +434,17 @@ kit-app-shell {
   }
 
   .app-tab svg { display: none; }
+}
+
+@media (min-width: 1024px) and (pointer: fine) {
+  .app-main { padding-top: 30px; }
+
+  .app-brand { font-size: 1rem; }
+
+  .app-tab {
+    padding-inline: 12px;
+    font-size: var(--text-xs);
+  }
 }
 
 .cell {
