@@ -12,9 +12,10 @@ Because every app compiles its vendored `src/app/kit/` files with its own Angula
 
 | File | Purpose |
 | --- | --- |
-| `theme.css` | Tailwind v4 + DaisyUI v5 (`nord`/`dim` system auto + light/dark presets), calendar cells, SVG chart classes, toast & timer bar styles |
-| `theme.service.ts` | Signal-based `ThemeService` (`KIT_THEMES`, `setTheme`, `localStorage` persistence) |
-| `app-shell.component.ts` | Sticky navbar shell (`<kit-app-shell>`), router tabs, `<kit-timer-bar>`, `<kit-toast>`, `<kit-confirm-dialog>` |
+| `theme.css` | Tailwind v4 + DaisyUI v5 light and dark themes, type scale, page widths, navigation layout, calendar cells, SVG chart classes, toast & timer bar styles. Apps set `--app-accent` and `--app-accent-dark` (both are fills that carry white text) and may widen `--page-max` |
+| `fonts.css` + `fonts/` | Optional bundled Anek Latin and Anek Tamil (SIL Open Font License). The theme uses the device font, so an app that wants these also sets `--font-sans`. Needs `font-src 'self'` in the CSP and `/media/*.woff2` in `ngsw-config.json` |
+| `theme.service.ts` | Signal-based `ThemeService` (match device, light, dark; retired theme names map to light or dark) |
+| `app-shell.component.ts` | `<kit-app-shell>`: a top bar that slides away on scroll below 1024px, with a drop-down menu button on phones and links from 640px, with `KIT_ICONS` per nav item; `<kit-timer-bar>`, `<kit-toast>`, `<kit-confirm-dialog>` |
 | `timer.service.ts` + `timer-bar.component.ts` | Countdown timer with Wake Lock, WebAudio chime, visibility sync, and floating controls |
 | `toast.service.ts` + `toast.component.ts` | Signal toast notifications with optional undo/action button |
 | `confirm-dialog.service.ts` + `confirm-dialog.component.ts` | Promise-based `<dialog>` confirmation modal |

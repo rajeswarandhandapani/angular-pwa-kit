@@ -103,6 +103,9 @@ describe('sync-ng-kit & new-ng-pwa CLI', () => {
       assert.ok(fs.existsSync(path.join(appDir, '.github', 'workflows', 'deploy.yml')));
       assert.ok(fs.existsSync(path.join(appDir, 'src', 'app', 'kit', 'theme.css')));
       assert.ok(fs.existsSync(path.join(appDir, 'src', 'app', 'kit', 'timer.service.ts')));
+      assert.ok(fs.readFileSync(path.join(appDir, 'src', 'app', 'kit', 'fonts', 'anek-tamil.woff2')).equals(
+        fs.readFileSync(new URL('../kit/fonts/anek-tamil.woff2', import.meta.url)),
+      ), 'font files are copied byte for byte');
       assert.equal(inspectApp(appDir).drift.length, 0);
 
       // Check mode passes cleanly

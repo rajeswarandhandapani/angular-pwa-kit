@@ -3,21 +3,28 @@
 import { Injectable, signal } from '@angular/core';
 
 export const KIT_THEMES = [
-  { id: 'system', label: 'System auto (Nord / Dim)' },
-  { id: 'nord', label: 'Nord (Light)' },
+  { id: 'system', label: 'Match device' },
   { id: 'light', label: 'Light' },
-  { id: 'corporate', label: 'Corporate' },
-  { id: 'emerald', label: 'Emerald' },
-  { id: 'winter', label: 'Winter' },
-  { id: 'dim', label: 'Dim (Dark)' },
   { id: 'dark', label: 'Dark' },
-  { id: 'sunset', label: 'Sunset (Dark)' },
 ] as const;
 
 export type KitThemeId = (typeof KIT_THEMES)[number]['id'];
 
 const STORAGE_KEY = 'pwa-kit-theme';
 const VALID_IDS = new Set<string>(KIT_THEMES.map(t => t.id));
+
+/** Themes offered before kit 1.1. Saved and cloud-synced choices keep their light or dark side. */
+const RETIRED: Readonly<Record<string, KitThemeId>> = {
+  nord: 'light',
+  corporate: 'light',
+  emerald: 'light',
+  winter: 'light',
+  dim: 'dark',
+  sunset: 'dark',
+};
+
+const toThemeId = (id: string): KitThemeId =>
+  VALID_IDS.has(id) ? (id as KitThemeId) : (RETIRED[id] ?? 'system');
 
 @Injectable({ providedIn: 'root' })
 export class ThemeService {
@@ -33,7 +40,7 @@ export class ThemeService {
   }
 
   setTheme(next: string, opts?: { silent?: boolean }): void {
-    const valid: KitThemeId = VALID_IDS.has(next) ? (next as KitThemeId) : 'system';
+    const valid = toThemeId(next);
     this.theme.set(valid);
     this.apply(valid);
     try {
@@ -48,7 +55,7 @@ export class ThemeService {
   private readStored(): KitThemeId {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved && VALID_IDS.has(saved)) return saved as KitThemeId;
+      if (saved) return toThemeId(saved);
     } catch { }
     return 'system';
   }
