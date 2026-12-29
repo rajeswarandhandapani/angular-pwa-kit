@@ -145,6 +145,11 @@ body {
   border-color: color-mix(in oklab, var(--accent-ink) 65%, var(--color-base-100));
 }
 
+.btn-outline:not(.btn-primary, .btn-secondary, .btn-accent, .btn-info, .btn-success, .btn-warning, .btn-error, :hover, :active, .btn-active, [aria-pressed="true"]) {
+  background: var(--color-base-100);
+  border-color: color-mix(in oklab, var(--color-base-content) 22%, var(--color-base-100));
+}
+
 .btn-xs,
 .btn-sm {
   font-size: var(--text-sm);
@@ -475,12 +480,12 @@ kit-app-shell {
 }
 
 .cell.is-today {
-  box-shadow: 0 0 0 2px var(--color-base-200), 0 0 0 4px var(--color-base-content);
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--color-base-content) 45%, transparent);
 }
 
 .cell.selected {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 1.5px var(--color-base-200), 0 0 0 3.5px var(--color-primary);
 }
 
 .chart-plot {
