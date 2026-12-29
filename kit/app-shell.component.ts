@@ -1,7 +1,7 @@
-// Reusable PWA app shell: bottom tabs, rail or sidebar navigation (see theme.css), auth controls, timer bar, toast, and confirm modal.
+// Reusable PWA app shell: a top bar that tucks away on scroll, with a menu button on phones (see theme.css), auth controls, timer bar, toast, and confirm modal.
 
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
-import { Router, RouterLink, RouterLinkActive } from '@angular/router';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, ElementRef, inject, input, signal } from '@angular/core';
+import { NavigationEnd, Router, RouterLink, RouterLinkActive } from '@angular/router';
 import { CloudSyncCardComponent } from './cloud-sync-card.component';
 import { CloudSyncService } from './cloud-sync.service';
 import { ConfirmDialogComponent } from './confirm-dialog.component';
@@ -47,19 +47,42 @@ export interface KitNavItem {
     ToastComponent,
     ConfirmDialogComponent,
   ],
-  host: { '[class.has-nav]': 'hasNav()' },
+  host: {
+    '[class.has-nav]': 'hasNav()',
+    '[class.nav-collapsed]': 'navCollapsed()',
+    '[class.menu-open]': 'menuOpen()',
+    '(focusin)': 'onFocusIn($event)',
+    '(keydown.escape)': 'closeMenu(true)',
+  },
   template: `
     <header class="app-header">
+      @if (hasNav()) {
+        <div class="app-menu-backdrop" (click)="closeMenu()"></div>
+      }
       <div class="app-header-inner">
         <span class="app-brand">{{ brand() }}</span>
 
         @if (hasNav()) {
-          <nav aria-label="Main" class="app-nav">
+          <button
+            type="button"
+            class="app-menu-btn"
+            data-testid="nav-menu-btn"
+            aria-controls="app-nav"
+            [attr.aria-label]="menuOpen() ? 'Close menu' : 'Open menu'"
+            [attr.aria-expanded]="menuOpen()"
+            (click)="menuOpen.set(!menuOpen())"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path [attr.d]="menuOpen() ? 'M6 6l12 12M18 6L6 18' : 'M4 7h16M4 12h16M4 17h16'" />
+            </svg>
+          </button>
+          <nav id="app-nav" aria-label="Main" class="app-nav">
             @for (item of navItems(); track item.path) {
               <button
                 type="button"
                 class="app-tab"
                 [routerLink]="item.path"
+                (click)="closeMenu()"
                 routerLinkActive
                 #rla="routerLinkActive"
                 [routerLinkActiveOptions]="{ exact: !!item.exact }"
@@ -149,6 +172,10 @@ export class AppShellComponent {
 
   readonly icons = KIT_ICONS;
   readonly loggingOut = signal(false);
+  readonly navCollapsed = signal(false);
+  readonly menuOpen = signal(false);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private scrollAnchor = 0;
 
   /** Navigation stays hidden until a sign-in-only app is unlocked. */
   readonly hasNav = computed(
@@ -156,6 +183,55 @@ export class AppShellComponent {
       this.navItems().length > 0 &&
       (!this.requireAuth() || (this.sync.signedIn() && this.sync.status() !== 'locked')),
   );
+
+  constructor() {
+    if (typeof window === 'undefined') return;
+    const onScroll = () => this.onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    const sub = this.router.events.subscribe(e => {
+      if (!(e instanceof NavigationEnd)) return;
+      this.closeMenu();
+      this.showNav();
+    });
+    inject(DestroyRef).onDestroy(() => {
+      window.removeEventListener('scroll', onScroll);
+      sub.unsubscribe();
+    });
+  }
+
+  /** Scrolling down hides the menu; a small scroll up, or reaching the top, brings it back. */
+  private onScroll(): void {
+    if (this.menuOpen()) return;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    // iPhones report positions past both ends while the page bounces.
+    const y = Math.max(0, Math.min(window.scrollY, max));
+    const collapsed = this.navCollapsed();
+    if (y < 48 || (collapsed && y < this.scrollAnchor - 12)) {
+      this.navCollapsed.set(false);
+      this.scrollAnchor = y;
+    } else if (!collapsed && y > this.scrollAnchor + 32) {
+      this.navCollapsed.set(true);
+      this.scrollAnchor = y;
+    } else {
+      this.scrollAnchor = collapsed ? Math.max(this.scrollAnchor, y) : Math.min(this.scrollAnchor, y);
+    }
+  }
+
+  closeMenu(refocus = false): void {
+    if (!this.menuOpen()) return;
+    this.menuOpen.set(false);
+    if (refocus) this.host.nativeElement.querySelector<HTMLElement>('.app-menu-btn')?.focus();
+  }
+
+  private showNav(): void {
+    this.navCollapsed.set(false);
+    this.scrollAnchor = typeof window === 'undefined' ? 0 : window.scrollY;
+  }
+
+  /** Someone moving through the page by keyboard always gets the menu back at its edge. */
+  onFocusIn(event: FocusEvent): void {
+    if ((event.target as HTMLElement | null)?.closest('.app-header')) this.showNav();
+  }
 
   statusLabel(): string {
     switch (this.sync.status()) {
